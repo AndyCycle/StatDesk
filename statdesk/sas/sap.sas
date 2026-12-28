@@ -1,0 +1,21 @@
+/* Documentation only. No clinical endpoint is estimated in the SAP worksheet. */
+data draft;
+ set sd_input1;
+ length c1 $256 c2 $8000;
+ c1=c001; c2=c002;
+ if missing(c2) then c2='待确认';
+run;
+proc sql noprint;
+ select count(*),sum(missing(c002)) into :nsec trimmed,:pending trimmed from sd_input1;
+quit;
+%step(sap);
+data metrics;
+ length label $100 value $200;
+ %metric(章节数,put(&nsec,4.));
+ %metric(已填写,put(&nsec-&pending,4.));
+ %metric(待确认,put(&pending,4.));
+run;
+data numbers;
+ length key $32 raw 8;
+ %number(pending,&pending);
+run;

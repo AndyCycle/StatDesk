@@ -1,0 +1,51 @@
+%macro batch_guard;
+ %if %upcase(&sysenv) ne BACK or %upcase(%superq(sysparm)) ne STATDESK %then %do;
+    %put ERROR: Use StatDesk batch with the original staged inputs.;
+    %abort cancel;
+ %end;
+%mend;
+%batch_guard;
+options nodate nonumber nocenter linesize=240 pagesize=60 validvarname=v7
+        noquotelenmax mergenoby=error varlenchk=error;
+ods _all_ close;
+ods graphics off;
+%put SD_BEGIN &sd_job SAS=&sysvlong4 ENC=&sysencoding;
+%macro fail(reason);
+  %put SD_FAIL:&reason;
+  %abort cancel;
+%mend;
+%macro step(label);
+  %put SD_STEP &label SYSERR=&syserr SYSCC=&syscc;
+  %if &syserr ne 0 or &syscc ne 0 %then %do;
+    %abort cancel;
+  %end;
+%mend;
+%macro assert_obs(ds,expected);
+  %local sd_n;
+  proc sql noprint; select count(*) into :sd_n trimmed from &ds; quit;
+  %if &sd_n ne &expected %then %fail(QUALITY);
+%mend;
+%macro dump(ds,cols);
+ data _null_;
+   set &ds;
+   file "&ds..tsv" encoding='utf-8' dsd dlm='09'x lrecl=1048576;
+   put &cols;
+ run;
+ %step(&ds);
+%mend;
+%macro metric(name,expression);
+ label="&name"; value=strip(&expression); output;
+%mend;
+%macro number(name,expression);
+ key="&name"; raw=&expression; output;
+%mend;
+%macro pct(n,d);
+ catx(' ',strip(put(&n,12.)),cats('(',strip(put(100*(&n)/(&d),9.1)),'%)'))
+%mend;
+%macro pvalue(p);
+ ifc(&p<0.0001,'<0.0001',strip(put(&p,8.4)))
+%mend;
+%macro fmt(x,fmt);
+ %if %length(&fmt)=0 %then %let fmt=14.2;
+ ifc(missing(&x),'NE',strip(put(&x,&fmt)))
+%mend;

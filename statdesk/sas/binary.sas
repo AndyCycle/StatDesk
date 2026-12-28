@@ -1,0 +1,68 @@
+/* 2x2 comparison. Map test=1 to row 1 and event=1 to column 1. */
+%macro rates;
+proc sql noprint;
+ select count(distinct event) into :levels trimmed from analysis;
+ create table counts as
+ select trtn,count(*) as n,sum(event) as hits from analysis group by trtn order by trtn;
+quit;
+%if &levels ne 2 %then %fail(NO_EVENTS);
+data grid;
+ do trtn=1,0; do event=1,0; output; end; end;
+run;
+proc sql;
+ create table cells as
+ select g.trtn,g.event,count(a.trtn) as wt from grid g left join analysis a
+ on g.trtn=a.trtn and g.event=a.event group by g.trtn,g.event order by g.trtn desc,g.event desc;
+quit;
+ods output FishersExact=fish PdiffCLs=newcombe;
+proc freq data=cells order=data;
+ weight wt / zeros;
+ tables trtn*event / fisher riskdiff(cl=(newcombe)) alpha=0.05;
+run;
+%step(freq);
+data rates;
+ merge arms counts;
+ by trtn;
+ if n ne evaluable then do; put 'SD_FAIL:QUALITY'; abort cancel; end;
+ proportion=hits/n; z=quantile('normal',0.975);
+ centre=(proportion+z*z/(2*n))/(1+z*z/n);
+ half=z*sqrt(proportion*(1-proportion)/n+z*z/(4*n*n))/(1+z*z/n);
+ lo=max(0,centre-half); hi=min(1,centre+half);
+ length c1-c4 $100;
+ c1=groupname; c2=strip(put(n,8.)); c3=%pct(hits,n);
+ c4=catx(' ',put(100*lo,8.2),'至',put(100*hi,8.2));
+run;
+data effect;
+ set fish(where=(Name1='XP2_FISH'));
+ set newcombe;
+ set counts(where=(trtn=0) rename=(hits=h0 n=n0));
+ set counts(where=(trtn=1) rename=(hits=h1 n=n1));
+ p=nValue1; estimate=RiskDifference; lower=LowerCL; upper=UpperCL;
+ if abs(estimate-(h1/n1-h0/n0))>1e-8 or nmiss(p,estimate,lower,upper)>0 or p<0 or p>1
+   or lower>estimate or upper<estimate then do;
+    put 'SD_FAIL:QUALITY'; abort cancel;
+ end;
+run;
+%assert_obs(effect,1);
+data comparison_result;
+ set effect;
+ length c1-c4 $100;
+ c1=%fmt(100*estimate,12.3); c2=%fmt(100*lower,12.3); c3=%fmt(100*upper,12.3); c4=%pvalue(p);
+run;
+data metrics;
+ set effect;
+ length label $100 value $200;
+ %metric(纳入人数,put(&n_eval,12.));
+ %metric(风险差（百分点）,%fmt(100*estimate));
+ %metric(95% CI（百分点）,catx(' ',%fmt(100*lower),'至',%fmt(100*upper)));
+ %metric(双侧 P,%pvalue(p));
+run;
+data numbers;
+ set effect;
+ length key $32 raw 8;
+ %number(difference,estimate); %number(lower,lower); %number(upper,upper); %number(p,p);
+ %number(control_events,h0); %number(test_events,h1);
+run;
+%dump(counts,trtn n hits);
+%mend;
+%rates;

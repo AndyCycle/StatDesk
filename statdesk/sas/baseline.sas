@@ -1,0 +1,72 @@
+/* Observed and missing counts use separate denominators. */
+data groups;
+ length groupname $100;
+ set cohort;
+ total=0;groupname=&arm;output;
+ total=1;groupname='总体';output;
+run;
+proc sort data=groups;by total groupname;run;
+proc sql;
+ create table denominators as
+ select total,groupname,count(*) as denom from groups
+ group by total,groupname order by total,groupname;
+ create table longtbl(vorder num,sorder num,total num,c1 char(256),c2 char(512),c3 char(100),c4 char(12),c5 char(200));
+quit;
+%macro continuous(v,idx);
+ data values;
+  set groups;
+  value=input(&v,?? best32.);
+  if not missing(&v) and (missing(value) or lengthn(&v)>32) then do;
+    put 'SD_FAIL:BAD_NUMBER';abort cancel;
+  end;
+ run;
+ proc summary data=values qntldef=5;
+  by total groupname;
+  var value;
+  output out=stats n=n nmiss=miss mean=avg std=sd median=med p25=q1 p75=q3 min=mn max=mx;
+ run;
+ %step(summary&idx);
+ data rowset;
+   length c1 $256 c2 $512 c3 $100 c4 $12 c5 $200;
+   set stats;
+   if _n_=1 then set cohort(obs=1 keep=&v);
+   vorder=&idx; c1=vlabel(&v); c3=groupname;c4=strip(put(_freq_,12.));
+   if n+miss ne _freq_ then do; put 'SD_FAIL:QUALITY';abort cancel;end;
+   sorder=1;c2='n';c5=strip(put(n,12.));output;
+   sorder=2;c2='均值 (SD)';c5=catx(' ',%fmt(avg),cats('(',%fmt(sd),')'));output;
+   sorder=3;c2='中位数 (Q1, Q3)';c5=catx(' ',%fmt(med),cats('(',%fmt(q1),',',%fmt(q3),')'));output;
+   sorder=4;c2='最小值, 最大值';c5=catx(', ',%fmt(mn),%fmt(mx));output;
+   sorder=5;c2='缺失';c5=strip(put(miss,12.));output;
+   keep vorder sorder total c1-c5;
+ run;
+ proc append base=longtbl data=rowset;run;
+ %step(base&idx);
+%mend;
+%macro categorical(v,idx);
+ proc sql noprint;
+  select count(distinct &v),max(lengthn(&v)) into :size trimmed,:len trimmed from cohort;
+ quit;
+ %if &size>50 or &len>450 %then %fail(LEVELS);
+ proc sql;
+   create table cats as select distinct &v from cohort;
+   create table counts as select total,groupname,&v,count(*) as n
+     from groups group by total,groupname,&v;
+   create table grid as select * from denominators,cats;
+   create table stats as select a.*,coalesce(b.n,0) as n from grid a left join counts b
+      on a.total=b.total and a.groupname=b.groupname and a.&v=b.&v
+      order by a.&v,a.total,a.groupname;
+ quit;
+ data rowset;
+   length c1 $256 c2 $512 c3 $100 c4 $12 c5 $200;
+   set stats;
+   by &v;
+   if first.&v then sorder+1;
+   vorder=&idx;c1=vlabel(&v);
+   if missing(&v) then c2='缺失';else c2=&v;
+   c3=groupname;c4=strip(put(denom,12.));c5=%pct(n,denom);
+   if n>denom then do;put 'SD_FAIL:QUALITY';abort cancel;end;
+   keep vorder sorder total c1-c5;
+ run;
+ proc append base=longtbl data=rowset;run;
+ %step(cat&idx);
+%mend;

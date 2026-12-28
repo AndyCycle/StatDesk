@@ -1,0 +1,32 @@
+/* 1:1 two independent samples. No approximation in place of PROC POWER. */
+ods output Output=power_result;
+proc power;
+ twosamplemeans test=diff
+ sides=2 alpha=&alpha power=&power meandiff=&delta stddev=&sd npergroup=.;
+run;
+%step(power);
+%assert_obs(power_result,1);
+data target;
+ set power_result;
+ if missing(npergroup) or missing(power) or npergroup<2 or power+1e-10<&power or not missing(error) then do;
+   put 'SD_FAIL:QUALITY'; abort cancel;
+ end;
+ perarm=ceil(npergroup/(1-&dropout));
+ total=2*perarm;
+ length c1-c7 $100;
+ c1=strip(put(meandiff,best16.)); c2=strip(put(stddev,best16.)); c3=strip(put(alpha,best16.));
+ c4=strip(put(nominalpower,percent10.2)); c5=strip(put(&dropout,percent10.2));
+ c6=strip(put(npergroup,12.)); c7=strip(put(total,12.));
+run;
+data metrics;
+ set target;
+ length label $100 value $200;
+ %metric(每组可分析,put(npergroup,12.)); %metric(每组入组,put(perarm,12.));
+ %metric(总入组,put(total,12.)); %metric(实际把握度,put(power,percent10.2));
+run;
+data numbers;
+ set target;
+ length key $32 raw 8;
+ %number(evaluable_per_arm,npergroup); %number(enroll_per_arm,perarm);
+ %number(total,total); %number(power,power);
+run;
