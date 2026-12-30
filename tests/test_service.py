@@ -20,6 +20,24 @@ def test_team_service_refuses_noncentral_or_unconfigured_storage(tmp_path):
         create_app(tmp_path/"db.sqlite3",origin=ORIGIN)
 
 
+def test_training_shortcut_does_not_open_an_earlier_release(monkeypatch):
+    import httpx
+    import run
+    from statdesk import VERSION
+    opened=[]
+    state={"application":"StatDesk","version":"2.0.0","training":True}
+    monkeypatch.setattr(run.sys,"argv",["run.py","--training"])
+    monkeypatch.setattr(run.socket.socket,"connect_ex",lambda self,address:0)
+    monkeypatch.setattr(run.httpx.Client,"get",lambda self,url:httpx.Response(200,json=state))
+    monkeypatch.setattr(run.webbrowser,"open",opened.append)
+    with pytest.raises(DeskError,match="版本"):
+        run.main()
+    assert not opened
+    state["version"]=VERSION
+    run.main()
+    assert opened==["http://127.0.0.1:18767"]
+
+
 def test_shared_service_administrator_session_and_reset(app):
     path=app.state.path
     if not isinstance(path,storage.Postgres):

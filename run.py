@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 import uvicorn
 
-from statdesk import DeskError
+from statdesk import DeskError, VERSION
 from statdesk.api import create_app,bootstrap,Login,validate_origin
 from statdesk.database import Postgres,shared_workspace
 from statdesk.models import NETWORKS
@@ -116,8 +116,10 @@ def main():
                 raise DeskError("共享服务端口已被占用。")
             with httpx.Client(timeout=3, trust_env=False) as client:
                 res = client.get(url+"/api/health")
-                if (res.status_code==200 and res.json().get("application")=="StatDesk"
-                        and res.json().get("training")==args.training):
+                active=res.json() if res.status_code==200 else {}
+                if active.get("application")=="StatDesk" and active.get("training")==args.training:
+                    if active.get("version")!=VERSION:
+                        raise DeskError("端口上运行的是其他版本的 StatDesk，请从原工作台退出后再启动当前版本。")
                     if not args.no_browser:
                         webbrowser.open(url)
                     return
