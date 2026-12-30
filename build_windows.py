@@ -99,7 +99,7 @@ def main():
         shutil.copyfile(ROOT/"examples"/"intake"/name,target/"examples"/"intake"/name)
     if args.model:
         copy_model(args.model.resolve(),target)
-    for name in ("README.md","VALIDATION.md","TEAM.md","ACCEPTANCE.md","ACCEPTANCE-2.1.md"):
+    for name in ("README.md","VALIDATION.md","TEAM.md","ACCEPTANCE.md","ACCEPTANCE-2.1.md","UAT-2.1.csv"):
         if (ROOT/name).is_file():
             shutil.copyfile(ROOT/name,target/name)
     print("StatDesk",VERSION,target/"StatDesk.exe")

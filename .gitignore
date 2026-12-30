@@ -51,6 +51,7 @@ team-package.xml
 *.rtf
 *.tsv
 *.csv
+!/UAT-2.1.csv
 !/examples/HZN-204/ADSL.csv
 !/examples/HZN-204/ADAE.csv
 !/examples/HZN-204/ADVS.csv

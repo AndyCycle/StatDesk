@@ -1,4 +1,4 @@
-# 研衡 StatDesk 2.0.0
+# 研衡 StatDesk 2.1.0
 
 > [!IMPORTANT]
 > **统计分析必须调用本地安装且已授权的 SAS 9.4 及所需 SAS/STAT 模块。** 单机版在使用者的 Windows 电脑执行，团队版在运行 StatDesk 服务的 Windows 主机执行。默认以隐藏批处理启动，无需打开 SAS 编辑器。未检测到 SAS 时停止分析、质控和变量字典生成。
@@ -14,8 +14,21 @@ StatDesk 供 CRO 统计部门和数据管理、医学写作、项目管理、安
 | 先跑完一轮跨部门演练 | `StatDesk-Training.exe`，默认 [127.0.0.1:18767](http://127.0.0.1:18767/) | `python run.py --training` |
 | 单机分析、学习与本地项目 | `StatDesk.exe`，默认 [127.0.0.1:18766](http://127.0.0.1:18766/) | `python run.py` |
 | 多人共享、实名账户、中心数据 | 统一部署 `StatDesk.exe --team` | [团队部署、权限、备份与恢复](TEAM.md) |
-| 了解验证证据与限制 | [2.0 技术验收记录与 UAT 清单](ACCEPTANCE.md) | [1.1 历史数值基准](VALIDATION.md) |
+| 了解验证证据与限制 | [2.1 验收记录与试用清单](ACCEPTANCE-2.1.md) | [2.0 验收记录](ACCEPTANCE.md) · [1.1 数值基准](VALIDATION.md) |
+| 分配现场试用任务 | [22 项现场验收工作表](UAT-2.1.csv) | [怎样记录结论、证据和偏差](ACCEPTANCE-2.1.md#机构试用记录) |
+| 用机构独立标注的工单核验助手 | `StatDesk.exe --validate-intake 工单.csv 报告.zip` | [按部门核对分流与重复性](TEAM.md#如何用机构自己的工单验收助手) |
 | 评估部门试用效果 | `StatDesk.exe --pilot 记录.csv 报告.zip` | [对照任务、退回与工时的 SAS 评估](ACCEPTANCE.md#8-本地-sas-试用评估) |
+
+### 2.1 的跨部门协作
+
+| 现场问题 | 在平台上操作 | 核对点 |
+|---|---|---|
+| 部门已有一批 Excel 需求，怎样避免重复录入 | 需求受理 → 批量登记 → 下载本部门模板 → 逐行预检 → 确认登记 | 按项目、部门、外部单号核对，导出登记回执与源表逐项对账 |
+| 医学写作补了一张表，怎样避免遗漏 | 统计负责人核对申请原文和补充回复，在交付中心按批准的表壳确认范围 | 已确认的清单与任务有差异或确认后收到补充，须先核对再签发 |
+| 两名同事都改了日期，该看哪一版 | 项目动态查看新旧日期及优先级，回到任务查看当前版本 | 过期提交会被拒绝。将动态标为已读只改变个人阅读位置 |
+| 项目会上要找尚未发出的表 | 在「协作总览 → 研衡助手」中输入“各项目哪些表到期未交付？”，点「查进度」 | 统计负责人及 PM 可跨授权项目查询，进度来自项目记录，查询不调用模型或 SAS |
+
+详见[四部门登记和交接](TEAM.md#批量登记与回执)及[范围核对步骤](TEAM.md#确认交付范围)。
 
 ### 第一次团队演练
 
@@ -28,13 +41,15 @@ StatDesk 供 CRO 统计部门和数据管理、医学写作、项目管理、安
 
 「统计工作台」里临时运行的分析可供内部校对。需要进入交付的任务必须从「交付计划」发起，关联批准的分析依据和已验收输入。跨部门对接发生在平台内，未向邮箱、EDC、CTMS、eTMF 或安全数据库写入数据。
 
-**预检时如何选择模型**　跨部门申请按明确术语、否定语句和支持范围确定处理流程。选择「离线工具」即可进行预检和拆分。启用本机模型可另看一份建议及分歧提示。两种模式在同一组 24 条模拟申请中都给出了 22 条预期流程，未观察到开启 Qwen 提高分流命中数。任务范围、方法和参数仍需人工确认，见[模型对照与限制](ACCEPTANCE.md#4-ai-的核验方法)。
+**预检时如何选择模型**　选择「离线工具」即可按明确术语、否定语句和支持范围进行预检和拆分。启用本机模型可另看一份建议及分歧提示。负责人须逐项核对任务范围、方法和参数。已知题经过规则修订，请分别看[模型原始建议、系统分流和首测结果](ACCEPTANCE-2.1.md)。建议 QA 使用未参与开发的独立工单集，按[本地验收步骤](TEAM.md#如何用机构自己的工单验收助手)执行。
+
+**已知表号时如何查进度**　在「协作总览」输入 `T14.2.1` 并点「查进度」。留空时列出当前项目中自己能看的有效任务。进度查询读取台账，保留审计事件，不生成申请或作业。请按结果上方标明的范围和筛选条件确认含义。个例安全性报告直接走机构专用系统，切勿将个例资料粘贴到助手。
 
 **多人试用**　由 IT 部署一个团队服务，各岗位使用自己的账户并按项目授权。进度页按项目版本更新，修改冲突会要求刷新核对，避免后提交者覆盖别人的进度。每份进度简报按读取时的项目版本生成，已下载的副本不会自动更新。申请提交未收到回执时，请保留原表单、先核对需求列表。详见[多人修改和断线处理](TEAM.md#多人同时修改时的行为)及[并发验收结果](ACCEPTANCE.md#3-多人协作与故障注入)。
 
 ## 一、开始使用
 
-1. 若使用 Windows 发行包，请完整解压到有写权限的受控目录。保留两个 EXE、`_internal`、`local-model` 和 `licenses` 的相对位置。双击 `StatDesk.exe` 打开单机版，重复双击可重新进入已启动的工作台。旧版升级先停服、备份并在副本测试。2.0 用 `workspace.lock` 防止本机在不同端口重复启动同一目录的作业队列。关闭服务后会自动释放锁，勿手动删锁或共享 SQLite 目录。
+1. 若使用 Windows 发行包，请完整解压到有写权限的受控目录。保留两个 EXE、`_internal`、`local-model` 和 `licenses` 的相对位置。双击 `StatDesk.exe` 打开单机版，重复双击可重新进入已启动的同版工作台。其他版本占用该端口时请先从原工作台退出。旧版升级先停服、备份并在副本测试。`workspace.lock` 防止同一目录在多个端口重复启动作业队列。关闭服务后会自动释放锁，勿手动删锁或共享 SQLite 目录。
 2. 选择「SAS 连接 → 运行连接测试」。测试使用 `SASHELP.CLASS` 执行 `PROC TTEST` 并检查日志。需有有效的 SAS 9.4 和相应 SAS/STAT 授权。程序不含 SAS 安装文件。缺少 SAS 时可查阅已有结果、检索文档，不能执行分析或生成新变量字典。
 3. 模拟演练时选择 `ADSL.csv`，点击「做协方差分析」。在建议卡片上点「设置参数」，核对下表后点「确认并运行 SAS」。结果页面可以查看原程序、日志与 SAS 图形。末尾「参数与版本追溯」显示输入和输出校验值。
 4. 从「分析记录」打开原记录。选「复用参数」可调整设置并保存为新版本。选「SAS 复算」会按原快照和参数重跑，并用 `PROC COMPARE` 比较原输出与复算输出。复算不修改原记录。
@@ -147,8 +162,8 @@ $env:STATDESK_HOME = 'D:\StatDeskData'
 
 - 使用 [ICH E9(R1)](https://www.fda.gov/regulatory-information/search-fda-guidance-documents/e9r1-statistical-principles-clinical-trials-addendum-estimands-and-sensitivity-analysis-clinical) 的估计目标和敏感性分析框架组织 SAP 章节。工作表保留待确认项，具体策略由项目统计师事先确定。
 - 参照 [ICH E3](https://database.ich.org/sites/default/files/E3_Guideline.pdf) 组织研究标识、人群、分析方法、支持性输出和解释性脚注。本程序没有生成完整 CSR、全部个案列表或注册申报数据包。
-- 参考[药物临床试验数据递交指导原则（试行）](https://www.nmpa.gov.cn/directory/web/nmpa/images/obbSqc7vwdm0ssrU0enKb7dtd29u9a4tbzUrdTyo6jK1NDQo6mhty5wZGY%3D.pdf)及 [CDISC ADaM](https://www.cdisc.org/standards/foundational/adam) 的可追溯思路，记录输入版本、分析参数、程序、输出和复算关系。原始数据到分析数据集的派生、Define-XML、ADRG、SDTM/ADaM 一致性校验和申报格式仍需另行完成。
-- 参照 [ICH E6(R3) 第 4 节](https://www.ema.europa.eu/en/documents/scientific-guideline/ich-e6r3-guideline-good-clinical-practice-step-5_en.pdf#page=42) 的数据治理考虑，提供项目授权、操作日志和复核步骤。日志与工作记录在同一数据库内，高权限人员仍能修改底层数据。散列检查用于发现变化，未实现不可篡改审计、受监管电子签名、集中身份管理及机构级验证。
+- 参考[药物临床试验数据递交指导原则中的可追溯性说明](https://www.nmpa.gov.cn/directory/web/nmpa/images/obbSqc7vwdm0ssrU0enKb7dtd29u9a4tbzUrdTyo6jK1NDQo6mhty5wZGY%3D.pdf#page=13)及 [CDISC ADaM](https://www.cdisc.org/standards/foundational/adam)，记录输入版本、分析参数、程序、输出和复算关系。原始数据到分析数据集的派生、Define-XML、ADRG、SDTM/ADaM 一致性校验和申报格式仍需另行完成。
+- 参照 [ICH E6(R3) 第 4 节](https://www.ema.europa.eu/en/documents/scientific-guideline/ich-e6r3-guideline-good-clinical-practice-step-5_en.pdf#page=41) 的数据治理考虑，提供项目授权、操作日志和复核步骤。日志与工作记录在同一数据库内，高权限人员仍能修改底层数据。散列检查用于发现变化，未实现不可篡改审计、受监管电子签名、集中身份管理及机构级验证。
 
 ## 八、源码运行与验证
 
