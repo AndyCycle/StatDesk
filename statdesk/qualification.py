@@ -81,6 +81,7 @@ def assess(source,destination,folder):
     runtime=LocalRuntime(folder)
     if not runtime.available:
         raise DeskError("工单验收需要本机模型及 llama.cpp，请核对本机模型目录。")
+    sas_engine.require_installation()
     with runtime.weights.open("rb") as weights:
         fingerprint=hashlib.file_digest(weights,"sha256").hexdigest()
     first=observe(cases.values(),runtime)

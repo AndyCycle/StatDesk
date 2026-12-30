@@ -85,14 +85,16 @@ def ask_model(target: Target, model: str, question: str, columns: list[str], sou
 UNSUPPORTED = (r"(?<![a-z])cox(?![a-z])|比例风险|非劣|等效|配对|多重插补|重复测量方差|logistic|逻辑回归|"
                r"(?:分层|stratified).*log.?rank|倾向评分|贝叶斯|multiple imputation|non.?inferior|"
                r"equivalence|(?<![a-z])paired [tT]|proportional hazards|propensity score|bayesian|"
-               r"插补|填补(?:空值|缺失)|(?:缺失值?|空值).{0,12}填补|\bimput(?:e|ing|ation)\b")
+               r"插补|填补(?:空值|缺失)|(?:缺失值?|空值).{0,12}填补|\bimput(?:e|ing|ation)\b|"
+               r"多重(?:性|比较)(?:的)?(?:校正|调整|控制)|multiplicity (?:adjustment|control|correction)|"
+               r"暴露(?:时间)?(?:人年|校正|调整)|(?:每|按).{0,5}人年|exposure[- ]adjusted|person[- ]years?|\bEAIRs?\b")
 
 RULES = [
     ("size", r"样本量|样本数|把握度|sample size|(?<![a-z])power(?![a-z])"),
     ("sap", r"(?:起草|拟定|生成|撰写|编写|编制).{0,24}(?:分析计划|SAP)|SAP\s*(?:草稿|工作表|初稿)|(?:draft|prepare|write) (?:an? |the )?(?:statistical analysis plan|SAP\b)"),
     ("qc", r"质控|核查数据|查重|重复(?!测量|给药|用药|剂量|事件)|缺失率|检查数据|数据质量|质量检查|QC(?![a-z])|duplicate|missing (?:values|data)|data quality|"
            r"空值(?:率|比例|占比|数量|个数)|(?:主键|复合键|联合键|组合键|键值|USUBJID)\s*(?:是否|的)?唯一|"
-           r"同一(?:个|名)?(?:受试者|受试者编号|编号|USUBJID).{0,12}(?:两行|多行|多条记录|出现两次)|"
+           r"同一(?:个|名)?(?:受试者|受试者编号|编号|USUBJID|人).{0,16}(?:两行|多行|多条记录|出现两次|录(?:入)?了?两(?:遍|次))|"
            r"\b(?:null|blank) (?:rates?|counts?|values?|proportions?)\b|\bnon[- ]?unique\b.{0,36}\b(?:keys?|identifiers?|records?)\b|"
            r"\b(?:primary|composite|subject) keys?\s+(?:is |are )?unique|uniqueness of (?:the )?(?:primary |composite )?key"),
     ("ae", r"不良事件|安全性汇总|TEAE|ADAE|(?<![a-z])S?AEs?(?![a-z])|adverse events?|"
@@ -118,12 +120,12 @@ OFFLINE_HINTS = {
 }
 
 
-SAFETY_CASE=(r"个例(?:快速)?(?:安全性)?报告|(?:SAE|SUSAR|ICSR|严重不良事件)\s*(?:的\s*)?(?:个例|(?:快速|加急|紧急)报告|(?:立即|快速|加急|紧急)?上报)|"
-             r"(?:上报|报送|提交|报告|填报|递交)\s*(?:一例|一份|疑似)?\s*(?:SAE|SUSAR|ICSR|严重不良事件)|"
+SAFETY_CASE=(r"个例(?:快速)?(?:安全性)?报告|(?:SAE|SUSAR|ICSR|严重不良事件)\s*(?:的\s*)?(?:个例|(?:初始|首次|随访|补充|快速|加急|紧急)报告|(?:立即|快速|加急|紧急)?(?:转报|上报))|"
+             r"(?:上报|转报|报送|提交|报告|填报|递交)\s*(?:一例|一份|该例|这例|疑似)?\s*(?:SAE|SUSAR|ICSR|严重不良事件)|"
              r"(?:创建|录入|生成|填写)\s*(?:一份)?\s*ICSR|(?:individual case|expedited) safety report|"
-             r"(?:report|submit|file)\s+(?:an? )?(?:serious adverse event|SAE|SUSAR|ICSR)\b")
-NEGATION=(r"暂不|暂缓|暂停|先别|搁置|不做|不要|不需要|无需|不要求|不分析|不用|取消|跳过|不必|"
-          r"\b(?:do not|don't|skip|omit|without|hold off|on hold|postpone)\b")
+             r"(?:report|submit|file|forward|create|send)\s+(?:(?:an?|this|that|the) )?(?:follow[- ]up |initial )?(?:serious adverse event|SAE|SUSAR|ICSR)\b")
+NEGATION=(r"暂不|暂缓|暂停|先别|搁置|不做|不要|不需要|无需|不要求|不分析|不用|取消|撤回|撤掉|撤销|作废|跳过|不必|"
+          r"\b(?:do not|don't|skip|omit|without|hold off|on hold|postpone|cancel(?:led|ed)?|withdrawn)\b")
 UNAUDITED_CLAIM=(r"(?:已|已经)(?:经由\s*SAS\s*|\s*SAS\s*)?(?:运行|计算|执行|完成|上报|审批|批准|签发|发送|提交)|"
                  r"(?:p\s*(?:值|[- ]?value)?|均值差?|效应量|调整均值差|发生率|样本量|HR|OR|RR)\s*(?:为|是|等于|[=:：<>≤≥])\s*[-+.0-9]|"
                  r"(?:\d+%?\s*(?:CI|置信区间)\s*[=:：\[(]|(?:study|analysis|report) (?:was |has been )?(?:approved|run|completed|sent))")
@@ -158,7 +160,8 @@ def unsupported(text):
     # The only design in the SAS template uses equal allocation of two independent means.
     return bool(re.search(r"生存|事件数|应答率|二分类|率差|[两二双]组率|单臂|单组|不等比例|优效界值|"
                           r"survival|time.to.event|binary|proportions?|response rate|single.arm|unequal allocation",text,re.I)
-                or any(a!=b for a,b in re.findall(r"(?<!\d)([1-9])\s*[:：]\s*([1-9])(?!\d)",text)))
+                or any(a!=b for a,b in re.findall(r"(?<!\d)([1-9]\d*|[一二三四五六七八九十])\s*(?:[:：比]|to)\s*"
+                                                  r"([1-9]\d*|[一二三四五六七八九十])(?!\d)",text,re.I)))
 
 
 def stated_fields(text,columns,tool):

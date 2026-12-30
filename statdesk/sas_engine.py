@@ -216,10 +216,15 @@ def reference_program(folder, reference):
     return "\n".join(code), names
 
 
-def execute(tables, build, collect, *, audit=None, reference=None, require_report=True):
+def require_installation():
     exe, cfg = configuration()
     if not exe.is_file() or not cfg.is_file():
         raise DeskError("未检测到 SAS 9.4 或 UTF-8 配置。请检查安装路径，分析未运行。",503)
+    return exe,cfg
+
+
+def execute(tables, build, collect, *, audit=None, reference=None, require_report=True):
+    exe,cfg=require_installation()
     job = uuid.uuid4().hex[:16]
     with tempfile.TemporaryDirectory(prefix="StatDesk_",dir=os.getenv("STATDESK_SAS_TEMP")) as tmp:
         folder=Path(tmp)

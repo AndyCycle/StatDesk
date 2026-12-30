@@ -20,11 +20,13 @@ STATUS={"assigned":"待开始","working":"编程中","running":"SAS 队列","blo
 PRIORITY={"urgent":"紧急","high":"高","normal":"常规","low":"低"}
 TODAY=r"(?:今天|今日).{0,8}(?:到期|应(?:该)?交|计划交付)|\bdue today\b"
 MISSED=r"应(?:该)?交.*(?:未交|没交|未发出|没发出)|(?:到期|逾期).*未(?:交付|发出)|past due.*not (?:issued|delivered)"
-UNISSUED=r"未(?:交付|发出)|还没(?:交付|发出)|\boutstanding (?:deliverables?|outputs?|tables?)\b|not (?:issued|delivered)"
-LATE=r"逾期|超期|延期|过期|overdue|past due|delayed|behind schedule"
+LATE_DELIVERY=r"未按(?:期|时)(?:发给|交付|发出|发送|提交|交给)"
+UNISSUED=LATE_DELIVERY+r"|未(?:交付|发出)|还没(?:交付|发出)|\boutstanding (?:deliverables?|outputs?|tables?)\b|not (?:yet )?(?:issued|delivered|released)"
+LATE=LATE_DELIVERY+r"|逾期|超期|延期|过期|overdue|past due|delayed|behind schedule"
 UNSIGNED=r"待签收|尚未签收|未签收|awaiting (?:acknowledg[e]?ment|receipt)"
 REVIEW=r"待复核|待审核|pending review"
 BLOCKED=r"受阻|阻塞|blocked"
+RECIPIENTS={"mw":"医学写作","dm":"数据管理","pv":"安全性","pm":"项目管理"}
 
 
 def dependencies(db,pid):
@@ -62,7 +64,7 @@ def progress(db,pid,user):
             if not b["scope"]["pending"]:
                 counts[-1]["expected"]=len(b["scope"]["items"])
         for t in rows:
-            record={k:t[k] for k in ("id","iid","output","title","status","priority","due","rev","unassigned","tool")}
+            record={k:t[k] for k in ("id","iid","output","title","status","priority","due","rev","unassigned","tool","department")}
             record["handoff"]=latest.get(t["id"])
             if t["needs_rerun"]:
                 record.update(status="invalidated",needs_rerun=True)
@@ -95,7 +97,7 @@ def status_answer(db,pid,user,text,outputs,methods):
     full=user["role"] in (*STAFF,"pm")
     today=date.today()
     multiple=user["role"] in (*LEADS,"pm") and re.search(
-        r"各项目|所有项目|跨项目|全部项目|多个项目|(?:across|all) (?:the |my |all )?(?:projects|studies)",text,re.I)
+        r"各项目|所有项目|跨项目|全部项目|[多两二]个项目|(?:across|all) (?:the |my |all )?(?:projects|studies)",text,re.I)
     if multiple:
         rows=[]
         for project in project_updates(db,user)[0]:
@@ -107,11 +109,16 @@ def status_answer(db,pid,user,text,outputs,methods):
         latest={h["tid"]:h["status"] for h in reversed(handoffs(db,pid,user))}
         plan=work_plan(db,pid,user)
         codes={b["id"]:b["code"] for b in plan["batches"]}
-        rows=[{k:t[k] for k in ("id","output","title","iid","tool","due","priority","rev")}|
+        rows=[{k:t[k] for k in ("id","output","title","iid","tool","due","priority","rev","department")}|
               {"batch":codes[t["bid"]],"status":"invalidated" if t["needs_rerun"] else t["status"]}
               for t in plan["tasks"]]
     conditions=[]
     filters=[]
+    recipients=[role for role,label in RECIPIENTS.items()
+                if re.search(rf"(?:发给|发送给|交给|交付给|送至|deliver(?:ed)? to)\s*(?:{label}|{role}(?![a-z]))",text,re.I)]
+    if recipients:
+        filters.append("接收部门 "+"、".join(RECIPIENTS[k] for k in recipients))
+        conditions.append(lambda r:r["department"] in recipients)
     references={int(v) for v in re.findall(r"(?<![a-z0-9])REQ-(\d{1,10})(?!\d)",text,re.I)}
     if references:
         filters.append("、".join(f"REQ-{v}" for v in sorted(references)))
@@ -123,9 +130,11 @@ def status_answer(db,pid,user,text,outputs,methods):
         filters.append("、".join(TOOLS[k] for k in methods))
         conditions.append(lambda r:r["tool"] in methods)
     monday=today-timedelta(days=today.weekday())
-    last_week=re.search(r"上周|last week",text,re.I)
+    last_week=re.search(r"上周(?!交给|提交|提出|申请)|last week",text,re.I)
     if re.search(r"本周|这周|this week",text,re.I):
         start,end=monday,monday+timedelta(days=6)
+    elif re.search(r"下周|下个星期|next week",text,re.I):
+        start,end=monday+timedelta(days=7),monday+timedelta(days=13)
     elif last_week:
         start,end=monday-timedelta(days=7),monday-timedelta(days=1)
     elif re.search(r"未来\s*[7七]\s*天|接下来\s*[7七]\s*天|next (?:7|seven) days",text,re.I):

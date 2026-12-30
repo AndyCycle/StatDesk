@@ -18,6 +18,20 @@ ROOT=Path(__file__).parents[1]
 HEADER="case_id,department,expected,text\n"
 
 
+def test_frozen_four_department_cases_without_model():
+    from statdesk.models import Engine
+    from statdesk.triage import preflight
+    cases,sample=qualification.read_cases((ROOT/"examples"/"intake"/"challenge.csv").read_bytes())
+    assert sample and len(cases)==40
+    deviations=[]
+    for case in cases.values():
+        result=preflight(case.text,case.department.lower(),Engine(provider="offline"),None)
+        actual="+".join(sorted(result["tools"])) if result["mode"]=="proposal" else result["mode"]
+        if actual!=case.expected:
+            deviations.append((case.case_id,case.expected,actual))
+    assert not deviations, "\n".join(map(str,deviations))
+
+
 def test_requires_coded_unique_cases_and_reviewed_labels_without_echoing_input(tmp_path):
     source=tmp_path/"private.csv"
     report=tmp_path/"out.zip"
@@ -40,6 +54,26 @@ def test_requires_coded_unique_cases_and_reviewed_labels_without_echoing_input(t
     with pytest.raises(DeskError,match="存在"):
         qualification.assess(source,report,tmp_path)
     assert report.read_bytes()==b"keep"
+
+
+def test_missing_sas_is_reported_before_starting_local_inference(tmp_path,monkeypatch):
+    source=tmp_path/"cases.csv"
+    source.write_text(HEADER+"A1,DM,qc,请核对重复记录",encoding="utf-8")
+    class InstalledModel:
+        available=True
+        weights=source
+        def __init__(self,path):
+            pass
+        def start(self):
+            pytest.fail("Model started before checking the SAS installation")
+        def stop(self):
+            pass
+    monkeypatch.setattr(qualification,"LocalRuntime",InstalledModel)
+    monkeypatch.setenv("STATDESK_SAS_EXE",str(tmp_path/"absent.exe"))
+    report=tmp_path/"result.zip"
+    with pytest.raises(DeskError,match="SAS 9.4"):
+        qualification.assess(source,report,tmp_path)
+    assert not report.exists()
 
 
 def read_report(report):

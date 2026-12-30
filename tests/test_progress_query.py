@@ -70,6 +70,20 @@ def test_progress_question_returns_current_permitted_work_and_never_calls_model(
     cross=ask(team.pm,multi)
     assert cross["scope"]=="portfolio" and {task["project"] for task in cross["tasks"]}=={"VAL-2","NEXT"}
     assert x["id"] in {t["id"] for t in cross["tasks"]}
+    next_monday=date.today()+timedelta(days=7-date.today().weekday())
+    post(team.pm,q+f"/tasks/{x['id']}",rev=x["rev"],action="schedule",note="第二项目调期",
+         priority="high",due=next_monday.isoformat())
+    for msg in ("两个项目里下周有哪些表到期？","Which tables are due next week across all studies?"):
+        nxt=ask(team.pm,msg)
+        assert nxt["scope"]=="portfolio"
+        expected={x["id"],one["id"]} if tomorrow==next_monday.isoformat() else {x["id"]}
+        assert {task["id"] for task in nxt["tasks"]}==expected
+    assert [task["id"] for task in ask(team.pm,"哪些逾期的表尚未发出？")["tasks"]]==[two["id"]]
+    assert [t["id"] for t in ask(team.pm,"基线表复核完了吗？")["tasks"]]==[two["id"]]
+    assert [t["id"] for t in ask(team.pm,"上周提交的基线表到哪一步了？")["tasks"]]==[two["id"]]
+    assert [t["id"] for t in ask(team.pm,"哪些表未按期发给医学写作？")["tasks"]]==[two["id"]]
+    assert ask(team.pm,"哪些表未按期发给安全性团队？")["tasks"]==[]
+    assert ask(team.mw,"哪些表需要发给 DM，现在进度如何？")["tasks"]==[]
     assert ask(team.mw,multi)["scope"]=="own" and "NEXT" not in str(ask(team.analyst,multi))
     post(team.admin,q+"/members",uid=team.ids["pm"],grant=False)
     assert "NEXT" not in str(ask(team.pm,multi))

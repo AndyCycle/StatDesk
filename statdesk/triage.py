@@ -54,6 +54,8 @@ def progress_question(text):
     if any(re.search(p,text,re.I) for p in (MISSED,REVIEW,TODAY,UNISSUED,UNSIGNED)):
         return True
     if re.search(r"进度|(?:任务|项目|输出|批次|交付|工作|当前)进展|谁负责|谁在跟进|何时交付|project status|"
+                 r"(?:复核|审核|审批)(?:完|通过|结束|完成)了?(?:吗|么|没)|(?:等|由)谁(?:复核|审批|审核)|"
+                 r"到(?:哪一?步|哪(?:一)?个环节)了|(?:what|which) (?:stage|step) (?:is|are)|"
                  r"(?:查|看|问|核对).{0,15}排期|排期.{0,6}(?:如何|怎样|什么时候|哪天)|"
                  r"(?:发出|签收|交付)了(?:吗|没)|(?:是否|有没有|何时)(?:已经|已)?(?:发出|签收|交付)|"
                  r"\bstatus of .{0,40}(?:tables?|TFL|outputs?|tasks?|deliverables?|milestones?)\b|"
@@ -164,7 +166,8 @@ def preflight(text,dept,engine,runtime):
     if re.search(SAFETY_CASE,text,re.I):
         result.update(mode="external",next="本平台不受理个例报告。请按机构流程使用专用安全性系统。",checklist=[])
     elif progress_question(positive):
-        result.update(mode="progress",next="按当前项目授权范围查询，未提交需求。",checklist=[])
+        result.update(mode="progress",next="按已授权的项目范围查询，未提交需求。",
+                      checklist=["核对项目范围与筛选条件","区分计划日期、复核状态、发出与签收"])
     elif unsupported(positive):
         result.update(mode="manual",next="涉及模板未覆盖的方法。保留原问题，由统计师确认方法与验证方案。")
     else:

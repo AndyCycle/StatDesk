@@ -31,11 +31,19 @@ def test_unsupported_designs_and_individual_safety_requests_do_not_reach_model_o
                  "请估算单臂研究样本量","Power calculation for unequal allocation of two groups"]:
         assert post(pm,p+"/triage",text=text)["mode"]=="manual"
     assert post(pm,p+"/triage",text="1:1 随机，估算两独立组均值比较样本量")["tools"]==["size"]
-    for text in ["为一名受试者创建 ICSR 并递交","请代为填报一份 SAE","Prepare an expedited safety report for this patient"]:
+    for text in ["为一名受试者创建 ICSR 并递交","请代为填报一份 SAE","Prepare an expedited safety report for this patient",
+                 "Please file the follow-up ICSR","Please submit this ICSR","请转报一例严重不良事件的随访报告",
+                 "请将该 SAE 的补充报告录入系统"]:
         result=post(pv,p+"/triage",text=text,engine={"provider":"bundled","model":"unused"})
         assert result["mode"]=="external" and result["suggestion"] is None
         assert pv.post(p+"/requests",json=dict(title="安全性",body=text,due="2027-01-01")).status_code==422
     assert post(pv,p+"/triage",text="按组统计 SAE 发生人数，不含个例叙述。")["tools"]==["ae"]
+    assert post(pv,p+"/triage",text="请按组统计随访期间的严重不良事件。")["tools"]==["ae"]
+    for text in ["暴露校正后每百人年不良事件发生率","Exposure-adjusted incidence rate of TEAE",
+                 "ANCOVA and multiplicity adjustment","请按三比一分配估计样本量"]:
+        result=post(team.admin,p+"/triage",text=text,engine={"provider":"bundled","model":"unused"})
+        assert result["mode"]=="manual" and not result["outputs"] and result["suggestion"] is None
+    assert post(pm,p+"/triage",text="按 1 比 1 分组估计样本量")["tools"]==["size"]
 
 
 def test_short_handover_notes_do_not_turn_holds_or_timesheets_into_work(team):
@@ -43,7 +51,8 @@ def test_short_handover_notes_do_not_turn_holds_or_timesheets_into_work(team):
     ask=lambda msg:post(lead,team.p+"/triage",text=msg)
     assert ask("Please list non-unique subject and visit keys in ADVS.")["tools"]==["qc"]
     assert ask("图 F14.3.1 画一个 K-M 曲线")["tools"]==["survival"]
-    for msg in ["暂缓安全性汇总，待编码确认。","先别跑 ANCOVA","Please hold off on the MMRM."]:
+    for msg in ["暂缓安全性汇总，待编码确认。","先别跑 ANCOVA","Please hold off on the MMRM.",
+                "请撤回基线表请求。","Cancel the ANCOVA output."]:
         paused=post(lead,team.p+"/triage",text=msg,engine={"provider":"bundled","model":"unused"})
         assert paused["mode"]=="clarify" and paused["suggestion"] is None
     assert ask("上周报的工时和预算有差距，为什么？")["mode"]=="clarify"
