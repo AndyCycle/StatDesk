@@ -95,8 +95,8 @@ def main():
         (target/"examples"/kind).mkdir()
         for name in ("sample.csv","template.csv"):
             shutil.copyfile(ROOT/"examples"/kind/name,target/"examples"/kind/name)
-    challenge=Path("examples/intake/challenge.csv")
-    shutil.copyfile(ROOT/challenge,target/challenge)
+    for name in ("challenge.csv","evaluation.csv"):
+        shutil.copyfile(ROOT/"examples"/"intake"/name,target/"examples"/"intake"/name)
     if args.model:
         copy_model(args.model.resolve(),target)
     for name in ("README.md","VALIDATION.md","TEAM.md","ACCEPTANCE.md","ACCEPTANCE-2.1.md"):

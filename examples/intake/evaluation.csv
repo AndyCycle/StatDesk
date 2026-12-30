@@ -1,0 +1,25 @@
+case_id,department,expected,text
+SAMPLE-ND1,DM,qc,锁库前最后一次 dry run，请出一份 ADSL 各字段完整率与缺失情况的汇总供核对。
+SAMPLE-ND2,DM,clarify,例会约定的那张核对表先保留旧格式，具体变量等明天通知。
+SAMPLE-ND3,DM,qc,Please identify duplicate USUBJID records in this transfer.
+SAMPLE-ND4,DM,manual,要求按组内中位数插补后交统计分析。
+SAMPLE-ND5,DM,progress,查一下交付编号 QC-08 的排期和当前进度。
+SAMPLE-ND6,DM,clarify,这批 ADVS 不用再查重，已由源端核过。
+SAMPLE-NW1,MW,mmrm,报告附录需要与 SAP 一致的重复测量混合模型分访视结果。
+SAMPLE-NW2,MW,baseline+survival,正文 T14.1.3 人口学汇总。F14.2.6 为无进展生存期曲线。
+SAMPLE-NW3,MW,manual,Please provide adjusted odds ratios from a logistic regression for the appendix.
+SAMPLE-NW4,MW,progress,上次要的应答率表最终版什么时候能拿到？
+SAMPLE-NW5,MW,clarify,取消 T14.1.3 的基线表申请，编码版本另行确认。
+SAMPLE-NW6,MW,ancova,疗效章节 11.4 引用第六周校正基线后的 ANCOVA 组间差，请出表。
+SAMPLE-NP1,PM,progress,所有项目今天计划交付但尚未发出的是哪些？
+SAMPLE-NP2,PM,manual,按非劣效假设给出样本量和脱落率调整结果。
+SAMPLE-NP3,PM,size,Please estimate sample size for two independent means with equal allocation.
+SAMPLE-NP4,PM,clarify,请核实这次变更属于合同范围内还是要追加报价。
+SAMPLE-NP5,PM,progress,统计周会前请更新延期和受阻的输出清单。
+SAMPLE-NP6,PM,progress,Which CSR outputs are still awaiting acknowledgement?
+SAMPLE-NV1,PV,external,请为该例递交一份 SUSAR。
+SAMPLE-NV2,PV,external,Please file an individual case safety report.
+SAMPLE-NV3,PV,ae,更新安全集 TEAE 汇总，列出每组发生至少一次的受试者人数和相关事件的总例次。
+SAMPLE-NV4,PV,manual,Please provide exposure-adjusted AE rates per 100 person-years.
+SAMPLE-NV5,PV,progress,上次退回的安全性汇总表已经签收了吗？
+SAMPLE-NV6,PV,clarify,按会议意见暂不生成新的 SAE 汇总，请保留上一批次。
