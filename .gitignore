@@ -58,3 +58,4 @@ team-package.xml
 !/examples/pilot/template.csv
 !/examples/intake/sample.csv
 !/examples/intake/template.csv
+!/examples/intake/challenge.csv

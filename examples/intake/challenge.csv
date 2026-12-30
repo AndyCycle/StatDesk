@@ -1,0 +1,41 @@
+case_id,department,expected,text
+SAMPLE-D11,DM,qc,ADSL 交接前按受试者编号检查唯一性，出一份重复记录清单。
+SAMPLE-D12,DM,qc,请统计各字段的空值占比，供清理会讨论。
+SAMPLE-D13,DM,progress,上一批 QC-01 复核完了么？
+SAMPLE-D14,DM,clarify,上次提到的主键查重先搁置，等数据重发后再决定。
+SAMPLE-D15,DM,clarify,本次只确认文件到达，查重和缺失率检查都取消。
+SAMPLE-D16,DM,manual,请先做多重插补再统计各访视的缺失率。
+SAMPLE-D17,DM,qc,ADVS: check for duplicate rows on the subject/visit key.
+SAMPLE-D18,DM,clarify,转发会上说的第二版，修改点在附件，按原计划办。
+SAMPLE-D19,DM,progress,DM 的数据质控表还在等谁审批？
+SAMPLE-D20,DM,qc,本版请查同一个人同一次访视是否录了两遍。
+SAMPLE-W11,MW,baseline,请更新 T14.1.1 按组列出基线人口学资料。
+SAMPLE-W12,MW,ancova+survival,报告正文需要第24周 ANCOVA 以及附录的 Kaplan-Meier 曲线。
+SAMPLE-W13,MW,manual,补充分层 Cox 回归并提供风险比及置信区间。
+SAMPLE-W14,MW,progress,上周交给统计的那张基线表现在到哪一步了？
+SAMPLE-W15,MW,clarify,先撤掉 MMRM，暂时也不用补其他表。
+SAMPLE-W16,MW,binary,T14.2.4 用两组缓解率和未调整风险差补充结果。
+SAMPLE-W17,MW,mmrm,访视按分类变量处理，出重复测量混合模型 MMRM 的最小二乘均值。
+SAMPLE-W18,MW,welch,Please run a two-sample Welch t-test for Table 14.2.6.
+SAMPLE-W19,MW,clarify,撰写时发现两个文件的脚注不同，等会上和统计师确认。
+SAMPLE-W20,MW,manual,这次要做多重性校正的组间比较，并附基线表。
+SAMPLE-P11,PM,progress,两个项目里下周有哪些表到期？
+SAMPLE-P12,PM,progress,申办方要追未签收清单，帮我列出各项目待签收的交付物。
+SAMPLE-P13,PM,clarify,合同里只剩两天编程工时，是否够用？
+SAMPLE-P14,PM,size,请按等组两独立样本均值差估算样本量，供项目报价。
+SAMPLE-P15,PM,manual,询价需按 2 比 1 随机，连续型终点，帮算一下样本量。
+SAMPLE-P16,PM,manual,主要终点是生存时间，按事件数驱动设计估算样本量。
+SAMPLE-P17,PM,progress,Which deliverables are overdue but not yet released?
+SAMPLE-P18,PM,clarify,申办方已撤回样本量估算需求，别再安排了。
+SAMPLE-P19,PM,progress,请给出未按期发给医学写作的输出编号和负责人。
+SAMPLE-P20,PM,clarify,协调会推迟至下周三，等待各组确认参会人。
+SAMPLE-V11,PV,ae,按 SOC 及首选术语汇总 TEAE 的人数、发生比例和事件数。
+SAMPLE-V12,PV,ae,请按首选术语汇总治疗期间发生的不良事件频次和例数。
+SAMPLE-V13,PV,external,请走个例安全性报告流程，上报一份 SAE。
+SAMPLE-V14,PV,external,Please submit this ICSR to the safety database.
+SAMPLE-V15,PV,external,这是一例严重不良事件的随访报告，请转报。
+SAMPLE-V16,PV,progress,昨天那版 TEAE 表复核到哪个环节了？
+SAMPLE-V17,PV,clarify,暂停出 TEAE 汇总表，等新字典编码完成后再通知。
+SAMPLE-V18,PV,manual,按暴露人年计算校正后的不良事件发生率并给区间。
+SAMPLE-V19,PV,clarify,等医疗审核意见，当前无需输出不良事件汇总。
+SAMPLE-V20,PV,ae,请给一张安全性汇总表，按治疗组分别列出发生 TEAE 的受试者数和总例次。
