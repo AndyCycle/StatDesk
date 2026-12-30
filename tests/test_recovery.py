@@ -5,11 +5,14 @@ import secrets
 import subprocess
 
 import pytest
+from fastapi.testclient import TestClient
 from conftest import require_live_sas
 from test_team import build_team as build_team, prepare_output, run_output, publish_args, post, get
 from https_trial import review_independently
 from test_register import register, send as send_register, ROW
 from statdesk import storage
+from statdesk.api import create_app
+from statdesk.database import shared_workspace
 from statdesk.delivery import parcel
 from statdesk.data import sha
 
@@ -37,6 +40,10 @@ def test_database_restore_keeps_decisions_and_sas_evidence_not_sessions(team,app
     receipt=team.p+f"/handoffs/{h['id']}"
     ack=post(team.mw,receipt,action="ack",note="模拟签收",rev=1)
     ref=post(team.mw,receipt+"/uses",rev=ack["rev"],reference="CSR v0.1",section="11.2")
+    # Keep credentials only for this isolated test. Sign in again after restoring.
+    verifier=dict(name="restorecheck",password=secrets.token_urlsafe(24))
+    uid=post(team.admin,"/api/accounts",role="reviewer",**verifier)["id"]
+    post(team.admin,team.p+"/members",uid=uid,grant=True)
     seen=get(team.mw,team.p+"/activity")["items"][0]["id"]
     post(team.mw,team.p+"/activity/read",through=seen)
     name="recovery_"+secrets.token_hex(5)
@@ -68,3 +75,19 @@ def test_database_restore_keeps_decisions_and_sas_evidence_not_sessions(team,app
         record=db.execute("SELECT * FROM numeric_checks WHERE id=?",(proof["id"],)).fetchone()
         assert record["status"]=="match" and sha(record["archive"])==proof["archive_sha"]
     print("pg_dump and pg_restore passed with independent verification",flush=True)
+    origin="https://restore.example.test:19443"
+    url=team.p+f"/runs/{r['id']}"
+    with shared_workspace(dest) as restored_path:
+        service=create_app(restored_path,origin=origin)
+        with TestClient(service,base_url=origin,headers={"Origin":origin,"x-statdesk":"1"}) as c:
+            assert get(c,"/api/state")["user"] is None
+            post(c,"/api/login",**verifier)
+            observed=get(c,url)
+            assert observed["digest"]==r["digest"]
+            repeated=post(c,url+"/reproduce")
+            assert repeated["id"]!=r["id"] and repeated["result"]["numbers"]==r["result"]["numbers"]
+            meta=repeated["result"]["sas"]
+            assert meta["job"]!=r["result"]["sas"]["job"] and meta["rc"]==meta["warnings"]==meta["errors"]==0
+            assert meta["compared"]
+            assert get(c,url)["digest"]==r["digest"]
+            print("Restored SAS replay, compared tables",meta["compared"],flush=True)
