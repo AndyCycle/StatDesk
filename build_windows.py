@@ -91,12 +91,13 @@ def main():
     shutil.copyfile(target/"StatDesk.exe",target/"StatDesk-Training.exe")
     copy_licenses(target)
     shutil.copytree(ROOT/"examples"/"HZN-204",target/"examples"/"HZN-204")
-    (target/"examples"/"pilot").mkdir()
-    for name in ("sample.csv","template.csv"):
-        shutil.copyfile(ROOT/"examples"/"pilot"/name,target/"examples"/"pilot"/name)
+    for kind in ("pilot","intake"):
+        (target/"examples"/kind).mkdir()
+        for name in ("sample.csv","template.csv"):
+            shutil.copyfile(ROOT/"examples"/kind/name,target/"examples"/kind/name)
     if args.model:
         copy_model(args.model.resolve(),target)
-    for name in ("README.md","VALIDATION.md","TEAM.md","ACCEPTANCE.md"):
+    for name in ("README.md","VALIDATION.md","TEAM.md","ACCEPTANCE.md","ACCEPTANCE-2.1.md"):
         if (ROOT/name).is_file():
             shutil.copyfile(ROOT/name,target/name)
     print("StatDesk",VERSION,target/"StatDesk.exe")

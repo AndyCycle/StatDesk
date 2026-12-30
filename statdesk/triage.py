@@ -154,14 +154,8 @@ def request_draft(item,history):
     return {"sources":sources,"outputs":[] if warnings else rows,"draft_warnings":list(dict.fromkeys(warnings))}
 
 
-@router.post("/triage")
-def triage(project: ProjectId,body: Brief,user: User,db: DB,request: Request):
-    engine=body.engine
-    if request.app.state.training:
-        check(engine.provider in ("offline","bundled"),"演练仅开放内置本机模型和离线规则。",403)
-    engine=engine_access(engine,user,request.app.state)
-    dept=user["role"] if user["role"] in PARTNERS else "stats"
-    text=body.text
+def preflight(text,dept,engine,runtime):
+    """Suggest a route without reading project records or creating any work."""
     positive=positive_request(text)
     following,guide=GUIDE[dept]
     result={"department":dept,"next":following,"checklist":guide,"tools":[],"hints":[],
@@ -177,8 +171,7 @@ def triage(project: ProjectId,body: Brief,user: User,db: DB,request: Request):
         outputs=draft_outputs(text,dept)
         methods=list(dict.fromkeys(o["tool"] for o in outputs))
         if engine.provider!="offline" and (methods or not re.search(NEGATION,text,re.I)):
-            db.commit()
-            response=classify(local_target(engine,request.app.state.runtime),engine,text)
+            response=classify(local_target(engine,runtime),engine,text)
             result.update(model=response["model"],usage=response["usage"],suggestion=response["tool"])
         result.update(tools=methods,outputs=outputs,hints=[OFFLINE_HINTS[k] for k in methods],
                       conflict=result["suggestion"] not in (None,"answer",*methods))
@@ -191,7 +184,21 @@ def triage(project: ProjectId,body: Brief,user: User,db: DB,request: Request):
         versions=[e["text"] for e in result["evidence"] if e["label"]=="资料版本"]
         if len(versions)==1:
             result["reference"]=versions[0]
+    return result
+
+
+@router.post("/triage")
+def triage(project: ProjectId,body: Brief,user: User,db: DB,request: Request):
+    engine=body.engine
+    if request.app.state.training:
+        check(engine.provider in ("offline","bundled"),"演练仅开放内置本机模型和离线规则。",403)
+    engine=engine_access(engine,user,request.app.state)
+    dept=user["role"] if user["role"] in PARTNERS else "stats"
+    if engine.provider!="offline":
+        db.commit()
+    result=preflight(body.text,dept,engine,request.app.state.runtime)
     if result["mode"]=="progress":
+        positive=positive_request(body.text)
         db.commit()
         snapshot(db)
         member(db,project,user["id"],user["role"])

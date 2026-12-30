@@ -1,0 +1,9 @@
+case_id,department,expected,text
+SAMPLE-01,DM,qc,请核对 ADSL 主键唯一性和缺失率。
+SAMPLE-02,DM,clarify,先不要检查重复记录。
+SAMPLE-03,MW,baseline+ancova,T14.1.1 基线表。T14.2.1 第 12 周 ANCOVA。
+SAMPLE-04,MW,manual,请使用 Cox 比例风险模型。
+SAMPLE-05,PM,progress,各项目有哪些表已到期未交付？
+SAMPLE-06,PM,size,请估算等比例两独立组连续变量的样本量。
+SAMPLE-07,PV,ae,请按 SOC 与 PT 核对 TEAE 人数及总次数。
+SAMPLE-08,PV,external,请提交一例 SAE 个例报告。

@@ -11,6 +11,7 @@ data/
 build/
 dist/
 .checks/
+node_modules/
 local-model/
 release/
 examples/results/
@@ -55,3 +56,5 @@ team-package.xml
 !/examples/HZN-204/ADVS.csv
 !/examples/pilot/sample.csv
 !/examples/pilot/template.csv
+!/examples/intake/sample.csv
+!/examples/intake/template.csv

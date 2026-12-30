@@ -72,7 +72,7 @@ run;
     return totals
 
 
-def assess(cases,require_single_call=False):
+def observe(cases,require_single_call=False):
     require_live_sas()
     if os.getenv("STATDESK_TEST_LLM")!="1":
         pytest.skip("Requires bundled local inference")
@@ -113,6 +113,11 @@ def assess(cases,require_single_call=False):
             assert not client.get(api).raise_for_status().json()["runs"]
     finally:
         runtime.stop()
+    return observed
+
+
+def assess(cases,require_single_call=False):
+    observed=observe(cases,require_single_call)
     scores=score(observed)
     assert scores[0]==str(len(cases))
     print("SAS counts (total, exact route, single method, raw match, visible match)",scores[:5],flush=True)

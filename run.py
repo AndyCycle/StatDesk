@@ -72,6 +72,8 @@ def main():
     mode.add_argument("--training",action="store_true",help="独立临时演练，退出即清空")
     mode.add_argument("--pilot",nargs=2,type=Path,metavar=("PAIRS.csv","REPORT.zip"),
                       help="用本地 SAS 评估试用记录后退出，不访问项目库")
+    mode.add_argument("--validate-intake",nargs=2,type=Path,metavar=("CASES.csv","REPORT.zip"),
+                      help="在独立环境用本机模型和 SAS 核对标注工单的分流及重复性")
     parser.add_argument("--bind",default="127.0.0.1",help="仅团队模式可指定服务器内网地址")
     parser.add_argument("--port",type=int)
     parser.add_argument("--data", type=Path, default=Path(os.getenv("STATDESK_HOME", base/"data")))
@@ -81,6 +83,10 @@ def main():
     if args.pilot:
         from statdesk.pilot import assess
         assess(*args.pilot)
+        return
+    if args.validate_intake:
+        from statdesk.qualification import assess
+        assess(*args.validate_intake,args.runtime.resolve())
         return
     if args.init_admin:
         password=os.environ.pop("STATDESK_BOOTSTRAP_PASSWORD",None)
