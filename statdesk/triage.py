@@ -12,7 +12,7 @@ from .agent import (TOOLS, OFFLINE_HINTS, SAFETY_CASE, NEGATION, stated_methods,
                     positive_request, positive_sentences)
 from .coordination import Form, check
 from .models import Engine, complete, local_target
-from .reporting import status_answer
+from .reporting import BLOCKED, LATE, MISSED, REVIEW, TODAY, UNISSUED, UNSIGNED, status_answer
 
 router=APIRouter()
 ROUTING="""你是临床试验统计任务分类员。根据请求选择最符合的一个类别。排除用户明确不要的分析。只输出 JSON 对象，tool 填类别名称。
@@ -51,13 +51,20 @@ def evidence(text):
 
 
 def progress_question(text):
-    if re.search(r"进度|(?:任务|项目|输出|批次|交付|工作|当前)进展|逾期|超期|延期|排期|谁负责|谁在跟进|何时交付|overdue|project status|"
-                 r"到期未(?:发出|交付)|应交.{0,16}(?:未交|没交)|待签收|未签收|待复核|受阻|past due|pending review|awaiting (?:acknowledg[e]?ment|receipt)|"
+    if any(re.search(p,text,re.I) for p in (MISSED,REVIEW,TODAY,UNISSUED,UNSIGNED)):
+        return True
+    if re.search(r"进度|(?:任务|项目|输出|批次|交付|工作|当前)进展|谁负责|谁在跟进|何时交付|project status|"
+                 r"(?:查|看|问|核对).{0,15}排期|排期.{0,6}(?:如何|怎样|什么时候|哪天)|"
+                 r"(?:发出|签收|交付)了(?:吗|没)|(?:是否|有没有|何时)(?:已经|已)?(?:发出|签收|交付)|"
                  r"\bstatus of .{0,40}(?:tables?|TFL|outputs?|tasks?|deliverables?|milestones?)\b|"
-                 r"\b(?:tables?|outputs?|tasks?|deliverables?|milestones?)\b.{0,30}\b(?:late|delayed|behind schedule)\b|"
+                 r"\b(?:tables?|outputs?|tasks?|deliverables?|milestones?)\b.{0,30}\b(?:late|delayed|blocked|behind schedule|due)\b|"
                  r"\b(?:late|delayed|blocked)\s+(?:tables?|outputs?|tasks?|deliverables?|milestones?)\b",text,re.I):
         return True
-    return not stated_methods(text) and re.search(r"周报|阻塞|到期|项目状态|milestones?",text,re.I)
+    if re.search(LATE+"|"+BLOCKED,text,re.I) and re.search(r"哪些|是否|有没有|交付|任务|项目|表格|输出|overdue|past due",text,re.I):
+        return True
+    if re.search(r"工时|成本|费用|合同|预算|timesheet|budget|invoice",text,re.I):
+        return False
+    return not stated_methods(text) and re.search(LATE+"|"+BLOCKED+r"|周报|排期|到期|项目状态|milestones?",text,re.I)
 
 GUIDE={
     "mw":("注明 CSR 章节和表壳编号，引用时逐项核对签发清单。",
@@ -133,6 +140,9 @@ def request_draft(item,history):
         sources.append({"event":event_id,"outputs":outputs})
         if unsupported(positive_request(text)) or re.search(SAFETY_CASE,text,re.I):
             warnings.append("说明中有超出模板范围的内容。")
+        explicit={code.upper() for code in OUTPUT_CODE.findall(positive_request(text))}
+        if explicit-set(codes)-{r["output"] for r in outputs}:
+            warnings.append("原文中有未匹配到方法的输出编号，请核对范围。")
         if event_id and re.search(NEGATION+r"|更正|改为|改用|取代|替换|撤回|作废|以此为准|instead|replace|supersede|correction",text,re.I):
             warnings.append("补充回复中含更正或排除要求。")
         for row in outputs:
@@ -166,7 +176,7 @@ def triage(project: ProjectId,body: Brief,user: User,db: DB,request: Request):
     else:
         outputs=draft_outputs(text,dept)
         methods=list(dict.fromkeys(o["tool"] for o in outputs))
-        if engine.provider!="offline":
+        if engine.provider!="offline" and (methods or not re.search(NEGATION,text,re.I)):
             db.commit()
             response=classify(local_target(engine,request.app.state.runtime),engine,text)
             result.update(model=response["model"],usage=response["usage"],suggestion=response["tool"])

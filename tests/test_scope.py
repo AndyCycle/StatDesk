@@ -72,6 +72,26 @@ def test_confirmed_scope_finds_unplanned_missing_and_reassigned_outputs(team):
         assert len(records)==4 and records[0]["shell"]=="TFL v3"
 
 
+def test_supplements_after_confirmation_require_rechecking_even_if_tasks_match(team):
+    b,r=plan_team(team)
+    p,lead=team.p,team.lead
+    url=p+f"/batches/{b['id']}"
+    req=p+f"/requests/{r['id']}"
+    post(lead,url+"/scope",**publish_args(team,b["id"]),items=[item(r,"T14.2.1")])
+    query=post(lead,req,rev=r["rev"],action="clarify",note="还有其他交付物吗？")
+    r=post(team.mw,req,rev=query["rev"],action="reply",note="另加 T14.1.1 基线表，排期同前。")
+    post(lead,p+"/tasks",**assignment(team,current(team,"batches",b["id"]),r))
+    diff=current(team,"batches",b["id"])["scope"]["differences"]
+    assert diff==[{"output":"T14.2.1","issue":"supplement"}]
+    response=lead.post(url+"/publish",json=publish_args(team,b["id"]))
+    assert response.status_code==409 and "补充" in response.text
+    r=current(team,"requests",r["id"])
+    saved=post(lead,url+"/scope",**publish_args(team,b["id"]),items=[item(r,"T14.2.1"),item(r,"T14.1.1","baseline")])
+    assert saved["differences"]==[{"output":"T14.1.1","issue":"missing"}]
+    post(lead,p+"/tasks",**assignment(team,current(team,"batches",b["id"]),r,output="T14.1.1",tool="baseline"))
+    assert not current(team,"batches",b["id"])["scope"]["differences"]
+
+
 def test_scope_permissions_versions_collisions_and_interleaved_edits(team):
     b,r=plan_team(team)
     url=team.p+f"/batches/{b['id']}/scope"
@@ -121,3 +141,10 @@ def test_approved_output_alone_cannot_release_an_incomplete_batch(team):
     ok(lead.post(url+"/publish",json=latest))
     assert len(get(team.mw,p+"/work")["handoffs"])==1
     assert lead.post(url+"/scope",json=latest|dict(items=[planned])).status_code==409
+    successor=team.add("successor","mw")
+    post(lead,p+f"/requests/{r['id']}/delegate",rev=r["rev"],uid=team.ids["successor"],note="下一轮由新同事对接")
+    assert not get(team.pm,p+"/brief")["batches"][0]["scope_issues"]
+    assert not get(successor,p+"/work")["tasks"]
+    assert get(team.mw,p+"/work")["tasks"][0]["applicant"]==team.ids["mw"]
+    assert post(team.mw,p+"/triage",text="哪些表待签收？")["progress"]["tasks"][0]["id"]==t["id"]
+    assert not post(successor,p+"/triage",text="项目进度")["progress"]["tasks"]

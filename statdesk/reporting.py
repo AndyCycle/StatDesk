@@ -18,6 +18,13 @@ router=APIRouter(dependencies=[read_view])
 STATUS={"assigned":"待开始","working":"编程中","running":"SAS 队列","blocked":"受阻","invalidated":"需重跑",
         "returned":"退回修改","draft":"待提交","review":"待复核","approved":"复核通过","withdrawn":"已撤销"}
 PRIORITY={"urgent":"紧急","high":"高","normal":"常规","low":"低"}
+TODAY=r"(?:今天|今日).{0,8}(?:到期|应(?:该)?交|计划交付)|\bdue today\b"
+MISSED=r"应(?:该)?交.*(?:未交|没交|未发出|没发出)|(?:到期|逾期).*未(?:交付|发出)|past due.*not (?:issued|delivered)"
+UNISSUED=r"未(?:交付|发出)|还没(?:交付|发出)|\boutstanding (?:deliverables?|outputs?|tables?)\b|not (?:issued|delivered)"
+LATE=r"逾期|超期|延期|过期|overdue|past due|delayed|behind schedule"
+UNSIGNED=r"待签收|尚未签收|未签收|awaiting (?:acknowledg[e]?ment|receipt)"
+REVIEW=r"待复核|待审核|pending review"
+BLOCKED=r"受阻|阻塞|blocked"
 
 
 def dependencies(db,pid):
@@ -115,41 +122,53 @@ def status_answer(db,pid,user,text,outputs,methods):
     elif methods:
         filters.append("、".join(TOOLS[k] for k in methods))
         conditions.append(lambda r:r["tool"] in methods)
+    monday=today-timedelta(days=today.weekday())
+    last_week=re.search(r"上周|last week",text,re.I)
     if re.search(r"本周|这周|this week",text,re.I):
-        monday=today-timedelta(days=today.weekday())
         start,end=monday,monday+timedelta(days=6)
+    elif last_week:
+        start,end=monday-timedelta(days=7),monday-timedelta(days=1)
     elif re.search(r"未来\s*[7七]\s*天|接下来\s*[7七]\s*天|next (?:7|seven) days",text,re.I):
         start,end=today,today+timedelta(days=6)
-    elif re.search(r"(?:今天|今日).*到期|due today",text,re.I):
+    elif re.search(TODAY,text,re.I):
         start=end=today
     else:
         start=end=None
-    missed=re.search(r"应交.*(?:未交|没交)|(?:到期|逾期).*未(?:交付|发出)|past due.*not (?:issued|delivered)",text,re.I)
-    late=re.search(r"逾期|超期|延期|过期|overdue|past due|\blate\b|delayed|behind schedule",text,re.I)
+    missed=re.search(MISSED,text,re.I)
+    unissued=re.search(UNISSUED,text,re.I)
+    late=re.search(LATE+r"|\blate\b",text,re.I)
     def in_window(row):
         return start.isoformat()<=row["due"]<=end.isoformat()
     def overdue(row):
-        return row["due"]<today.isoformat() and row["status"]!="approved"
+        prior=(monday-timedelta(days=7)).isoformat()<=row["due"]<monday.isoformat()
+        return (prior if last_week else row["due"]<today.isoformat()) and row["status"]!="approved"
     if start and late and not missed and re.search(r"到期.{0,6}(?:及|和|或|与|以及|还有)|(?:及|和|或|与).{0,6}到期|and overdue|overdue (?:and|or)",text,re.I):
-        filters.append(f"计划日期 {start} 至 {end}，或早于今天且未复核通过")
+        filters.append(f"计划日期 {start} 至 {end}，或"+("上周" if last_week else "早于今天")+"且未复核通过")
         conditions.append(lambda r:in_window(r) or overdue(r))
     else:
         if start:
             filters.append(f"计划日期 {start} 至 {end}")
             conditions.append(in_window)
-        if missed:
-            filters.append("已到期未发出")
-            conditions.append(lambda r:r["due"]<=today.isoformat() and r["handoff"] not in ("sent","acknowledged","disputed"))
-        elif late:
+        if late and not (missed or unissued):
             filters.append("早于今天且未复核通过")
             conditions.append(overdue)
-    if re.search(r"待签收|尚未签收|未签收|awaiting (?:acknowledg[e]?ment|receipt)",text,re.I):
+    if missed or unissued:
+        conditions.append(lambda r:r["handoff"] not in ("sent","acknowledged","disputed"))
+        if late:
+            filters.append("早于今天且尚未发出")
+            conditions.append(lambda r:r["due"]<today.isoformat())
+        elif missed:
+            filters.append("已到期未发出")
+            conditions.append(lambda r:r["due"]<=today.isoformat())
+        else:
+            filters.append("尚未发出")
+    if re.search(UNSIGNED,text,re.I):
         filters.append("已发出待签收")
         conditions.append(lambda r:r["handoff"]=="sent")
-    if re.search(r"受阻|阻塞|blocked",text,re.I):
+    if re.search(BLOCKED,text,re.I):
         filters.append("有阻塞或风险" if full else "状态为受阻")
         conditions.append(lambda r:bool(r["risks"]) if full else r["status"]=="blocked")
-    if re.search(r"待复核|待审核|pending review",text,re.I):
+    if re.search(REVIEW,text,re.I):
         filters.append("待复核")
         conditions.append(lambda r:r["status"]=="review")
     selected=[]
@@ -209,13 +228,13 @@ def spreadsheet(project: ProjectId,db: DB,user: User,request: Request):
           [[r[k] for k in ("code","planned","withdrawn","compiled","approved","issued","accepted","issues")]+
            [r.get("expected","未确认"),len(r["scope_issues"]) if "scope_issues" in r else "未比对"]
            for r in data["batches"]],[24,12,12,12,12,12,12,12,14,16])
-    if any("scope_issues" in b for b in data["batches"]):
-        sheet("范围核对",["批次","需处理的差异"],[[b["code"],x] for b in data["batches"]
-              for x in b.get("scope_issues",[])],[24,64])
     sheet("交付清单",["批次","需求","编号","输出","主程","复核","状态","计划日期","优先级","风险","版本"],
           [[t["batch"],t["iid"],t["output"],t["title"],t["owner"],t["reviewer"],STATUS[t["status"]],t["due"],
             PRIORITY[t["priority"]]," · ".join(t["risks"]+(["超期"] if t["id"] in data["overdue"] else [])),
             t["rev"]] for t in data["tasks"]],[18,10,16,42,18,18,14,18,12,36,10])
+    if any("scope_issues" in b for b in data["batches"]):
+        sheet("范围核对",["批次","需处理的差异"],[[b["code"],x] for b in data["batches"]
+              for x in b.get("scope_issues",[])],[24,64])
     out=io.BytesIO()
     wb.save(out)
     lock_project(db,project,user)

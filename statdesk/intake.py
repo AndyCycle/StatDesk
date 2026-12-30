@@ -33,6 +33,10 @@ class Intake(Form):
     reference: str = Field("",max_length=160)
 
 
+class ExternalTicket(Form):
+    external_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+
+
 def department(user):
     return user["role"] if user["role"] in PARTNERS else "stats"
 
@@ -159,9 +163,7 @@ def read_register(content,expected):
 def ticket(row,dept):
     check(all(c.data_type not in ("f","e") for c in row),"含公式或错误单元格，请核对后粘贴为纯值。",422)
     key,title,body,due,priority,tool,reference=[c.value for c in row]
-    check(isinstance(key,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}",key.strip())
-          and not re.match(r"sk-[\w-]{16,}",key.strip(),re.I),
-          "外部单号需为 1 至 40 位文本，以字母或数字开头，可带点、下划线及短横线。",422)
+    external_id=ExternalTicket(external_id=key).external_id.upper()
     if isinstance(due,datetime) and due.time()==datetime.min.time():
         due=due.date()
     check(type(due) is date or isinstance(due,str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}",due.strip()),
@@ -169,7 +171,7 @@ def ticket(row,dept):
     data=Intake(title=title,body=body,due=due.strip() if isinstance(due,str) else due,
                 priority=priority,tool="" if tool is None else tool,reference="" if reference is None else reference)
     validate_intake(dept,data)
-    return key.strip().upper(),data
+    return external_id,data
 
 
 @router.post("/register.xlsx")
@@ -192,7 +194,7 @@ def register(project:ProjectId,user:User,db:DB,body:Annotated[bytes,Body(media_t
             seen[external_id]=line
             parsed.append((line,external_id,data))
         except ValidationError as exc:
-            labels=dict(zip(("title","body","due","priority","tool","reference"),FIELDS[1:],strict=True))
+            labels=dict(zip(("external_id","title","body","due","priority","tool","reference"),FIELDS,strict=True))
             fields="、".join(labels[e["loc"][0]] for e in exc.errors())
             errors.append({"line":line,"message":f"请核对{fields}的格式、长度和敏感凭据。"})
         except DeskError as exc:

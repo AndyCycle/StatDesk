@@ -96,9 +96,10 @@ def test_register_flags_every_bad_line_without_logging_free_text_or_inserting(te
     data=register(c,p,ROW,[],["MW-017",*ROW[1:]],["F","=1+1",*ROW[2:]],
                   ["D",*ROW[1:3],"2027-02-29","urgent"],[123,*ROW[1:]],
                   ["S",*ROW[1:-1],"提交 SAE"],["Q",secret,*ROW[2:]],
-                  ["A","A","A",20270115,"urgent"],["K","K","K","2027-01-12","asap"])
+                  ["A","A","A",20270115,"urgent"],["K","K","K","2027-01-12","asap"],
+                  ["MW-"+secret,*ROW[1:]])
     peek=ok(send(c,p,data))
-    assert [r["line"] for r in peek["errors"]]==list(range(4,12))
+    assert [r["line"] for r in peek["errors"]]==list(range(4,13))
     assert [r["line"] for r in peek["rows"]]==[2] and not peek["token"]
     assert secret not in str(peek) and secret not in str(get(c,p+"/audit"))
     assert not get(c,p+"/work")["requests"]

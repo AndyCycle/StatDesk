@@ -3,7 +3,8 @@ from fastapi import APIRouter, Query
 from pydantic import Field
 
 from .access import DB, User, ProjectId, STAFF, read_view, lock_project
-from .coordination import Form, check
+from .coordination import Form, check, revision
+from .planning import TASK_RECIPIENTS
 
 router=APIRouter()
 
@@ -17,9 +18,9 @@ def scope(pid,user):
     if user["role"]=="pm":
         return base+""" AND (e.entity IN ('request','task','batch','handoff','member')
                 OR (e.entity='query' AND e.target IN (SELECT id FROM queries WHERE pid=? AND target=?)))""",(pid,pid,uid)
-    return base+""" AND (
+    return base+f""" AND (
           (e.entity='request' AND e.target IN (SELECT id FROM intake WHERE pid=? AND uid=?))
-       OR (e.entity='task' AND e.target IN (SELECT t.id FROM tasks t JOIN intake i ON i.id=t.iid WHERE t.pid=? AND i.uid=?))
+       OR (e.entity='task' AND e.target IN (SELECT id FROM ({TASK_RECIPIENTS}) t WHERE pid=? AND applicant=?))
        OR (e.entity='handoff' AND e.target IN (SELECT id FROM handoffs WHERE pid=? AND uid=?))
        OR (e.entity='query' AND e.target IN (SELECT id FROM queries WHERE pid=? AND target=?))
        OR (e.entity='batch' AND d.transfer_id IN (SELECT id FROM transfers WHERE pid=? AND uid=?)))""",(pid,)+(pid,uid)*5
@@ -59,7 +60,8 @@ def activity(project:ProjectId,db:DB,user:User,before:int|None=Query(None,gt=0,l
         if schedule["new_due"]:
             item["schedule"]=schedule
         items.append(item)
-    return {**summary(db,project,user),"items":items[:limit],"next":items[limit-1]["id"] if len(items)>limit else None}
+    return {**summary(db,project,user),"revision":revision(db,project),"items":items[:limit],
+            "next":items[limit-1]["id"] if len(items)>limit else None}
 
 
 class Seen(Form):

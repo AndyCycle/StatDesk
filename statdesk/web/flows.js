@@ -1,6 +1,6 @@
 import {s,is,lead,staff,analyst,$,dialog,api,modal,note,input,field,select,btn,toast,path,simpleTable,empty,busy} from './ui.js';
 import {icon,date,esc,roleName} from './visuals.js';
-import {action,batch,keyOf,own,person,dept,log,kv,rowBtns,tag,priorities,status,topics} from './board.js';
+import {action,batch,keyOf,own,person,dept,log,kv,rowBtns,tag,priorities,status,topics,displayState} from './board.js';
 import {planDialog} from './analysis.js';
 import {checkNumbers,numericProof,numericStatus} from './numeric.js';
 import {matchRelease,verifiedPacket} from './verify.js';
@@ -347,7 +347,7 @@ async function task(id){
     t.pending.length?'待处理的传输 '+t.pending.join('、'):'',t.unassigned.length?'相关成员未授权，请先交接':'',
     holds.length?'未关闭核对将阻止复核通过与签发':''].filter(Boolean);
   modal(t.output+' · '+t.title,b.code+' · 需求 #'+t.iid+' · v'+t.rev,
-    rowBtns(tag(t.needs_rerun?'invalidated':t.status),...ops)+(warnings.length?note(warnings.join('。'),'warn'):'')+
+    rowBtns(tag(displayState(t)),...ops)+(warnings.length?note(warnings.join('。'),'warn'):'')+
     kv([['主程 / 复核',person(t.owner)+' / '+person(t.reviewer)],['计划日期',t.due],['依据',b.source+' · '+b.shell],
       ['数据截止',b.cutoff],['分析人群',t.population],['已选快照',inputs.map(k=>k+' '+(t.inputs[k]?'#'+t.inputs[k]:'待交接')).join(' / ')]])+
     data.numeric.map(c=>numericProof(c,c===latest&&hold)).join('')+
@@ -490,7 +490,7 @@ function checklist(b,items){
   return simpleTable(['输出','依据','主程','复核','接收人','状态'],items.map(t=>[
     t.output,t.rid?'记录 #'+t.rid:'—',person(t.owner),person(t.reviewer),person(t.applicant),t.needs_rerun?'升级后需重跑':status[t.status]]));
 }
-const scopeIssues={missing:'缺少输出',extra:'清单外输出',mismatch:'需求或方法不符',recipient:'接收人变更'};
+const scopeIssues={missing:'缺少输出',extra:'清单外输出',mismatch:'需求或方法不符',recipient:'接收人变更',supplement:'确认后收到补充资料'};
 const asRow=x=>['REQ-'+x.iid,x.output,x.tool].join('\t');
 function scopeView(b,tasks){
   const report=b.scope;
@@ -732,12 +732,13 @@ function answerQuery({id,label,op}){
 }
 function guide(){
   modal('使用帮助','按照岗位与项目权限显示功能。',
-    `<div class="helpBlock"><h4>发起需求</h4><p>用研衡助手预检工作说明。按用途、资料编号和日期发起申请，收到补充要求后从我的待办回复。</p>
-    <h4>统计负责人</h4><p>先建立批次，登记方案版本和截止日期。在需求受理中安排一项或多项输出，指定主程和独立复核人。</p>
+    `<div class="helpBlock"><h4>发起需求</h4><p>用研衡助手预检工作说明，按用途、资料编号和日期发起申请。已有部门台账时，在「需求受理 → 批量登记」下载本部门模板。确认登记后导出回执，核对外部单号与申请编号。</p>
+    <h4>统计负责人</h4><p>建立批次，登记 SAP、表壳版本和截止日期。核对申请原文与补充回复，按批准的表壳确认交付范围。在「需求受理」安排输出，指定主程和独立复核人。签发前逐项处理范围差异。</p>
     <h4>数据管理</h4><p>在数据交接中提交去标识化文件和传输编号。负责人验收后启用，替换数据会令相关输出退出交付。</p>
     <h4>统计编程与复核</h4><p>主程配置 SAS，核对结果后送审。复核员从任务打开「独立数值核对」，使用本版模板提交独立程序的原始数值。演练版可勾选模拟基准。回到「独立复核」执行 SAS 复算并登记质控证据。</p>
     <h4>交付与接收</h4><p>负责人核对清单后冻结批次。医学写作和安全性人员仅接收指定内容，引用前核对版本和用途，若有疑问可在交付中心提出异议。个例安全报告继续使用机构专用系统。</p>
-    <h4>项目管理</h4><p>按计划输出跟踪风险，导出进度简报。点击交付计划中的任务调整排期。</p></div>`+
+    <h4>项目管理</h4><p>向研衡助手提问“各项目哪些表到期未交付？”，核对筛选口径和版本。点击交付计划中的任务调整排期，导出进度简报。</p>
+    <h4>跟进变更</h4><p>在「项目动态」查看改期、交接和召回。标为已读只更新自己的阅读位置。补充回复、复核或签收请到对应记录办理。</p></div>`+
     note('只在机构已批准的环境与授权范围内使用。演练项目只用虚构数据，退出程序后全部清除。','warn'));
 }
 export function workActions(callbacks){

@@ -84,6 +84,13 @@ def roster(db,pid):
            AND (role='admin' OR id IN (SELECT uid FROM members WHERE pid=?)) ORDER BY name""",(pid,))]
 
 
+# Reassignment changes future work. A frozen delivery belongs to its actual recipient
+# until recall reopens the batch. At most one active handoff exists for each task.
+TASK_RECIPIENTS="""SELECT t.*,coalesce(h.uid,i.uid) applicant,i.department,b.status batch_status
+    FROM tasks t JOIN intake i ON i.id=t.iid JOIN batches b ON b.id=t.bid
+    LEFT JOIN handoffs h ON b.status='released' AND h.tid=t.id AND h.status NOT IN ('recalled','retired')"""
+
+
 def work_plan(db,pid,user):
     staff=user["role"] in STAFF
     pm=user["role"]=="pm"
@@ -91,9 +98,9 @@ def work_plan(db,pid,user):
     enabled={p["id"] for p in people}
     batches=[dict(b) for b in db.execute("SELECT * FROM batches WHERE pid=? ORDER BY id DESC",(pid,))]
     tasks=[]
-    for row in db.execute("""SELECT t.*,i.uid applicant,i.department,r.version run_version,b.status batch_status
-            FROM tasks t JOIN intake i ON t.iid=i.id JOIN batches b ON b.id=t.bid LEFT JOIN runs r ON r.id=t.rid
-            WHERE t.pid=? AND (?=1 OR i.uid=?) ORDER BY t.due,t.id""",(pid,int(staff or pm),user["id"])):
+    for row in db.execute(f"""SELECT t.*,r.version run_version FROM ({TASK_RECIPIENTS}) t
+            LEFT JOIN runs r ON r.id=t.rid WHERE t.pid=? AND (?=1 OR t.applicant=?) ORDER BY t.due,t.id""",
+            (pid,int(staff or pm),user["id"])):
         t=dict(row)
         version=t.pop("run_version")
         t["needs_rerun"]=t.pop("batch_status")=="open" and version is not None and version!=VERSION
@@ -108,7 +115,8 @@ def work_plan(db,pid,user):
     scopes={}
     if staff or pm:
         saved=coverage.latest(db,pid)
-        scopes={b["id"]:coverage.compare(saved[b["id"]],b,tasks) for b in batches if b["id"] in saved}
+        replies=coverage.supplements(db,pid) if saved else {}
+        scopes={b["id"]:coverage.compare(saved[b["id"]],b,tasks,replies) for b in batches if b["id"] in saved}
     if not staff:
         batches=[{k:b[k] for k in ("id","code","cutoff","rev","status")} for b in batches]
     for b in batches:
@@ -180,7 +188,7 @@ def confirm_scope(project:ProjectId,bid:int,body:ConfirmedScope,db:DB,user:User)
     db.execute("""INSERT INTO batch_scopes(eid,pid,bid,source,shell,cutoff,items) VALUES(?,?,?,?,?,?,?)""",
                (eid,project,bid,batch["source"],batch["shell"],batch["cutoff"],items))
     db.execute("UPDATE batches SET rev=rev+1 WHERE id=?",(bid,))
-    return coverage.compare(coverage.latest(db,project,bid)[bid],batch,tasks)
+    return coverage.compare(coverage.latest(db,project,bid)[bid],batch,tasks,{})
 
 
 def validate_output(db,project,body,item):

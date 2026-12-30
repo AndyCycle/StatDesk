@@ -6,7 +6,7 @@ import {resultView} from './results.js';
 import {connection,evidence,reproduce} from './sas.js';
 import {members,loginPage,setup,account,projectDialog,addUser,settings,cloudTest,help,persona,passwordForm,emptyWorkspace} from './settings.js';
 import {is,staff} from './ui.js';
-import {workPages,wireFilters} from './board.js';
+import {workPages,wireFilters,snapshotsMatch} from './board.js';
 import {workActions} from './flows.js';
 
 let currentRun, revision=0, auditPage=[], narrow=false;
@@ -295,7 +295,7 @@ async function synchronize(){
     if(latest.uid!==s.state.user.id){location.reload();return;}
     if(s.project.id!==pid||!(s.page in workPages))return;
     const sync=$('#sync');
-    if(latest.revision===s.work.revision&&latest.read===s.work.activity.read&&latest.inbox===s.inboxRevision&&(!s.brief||s.brief.revision===latest.revision)){
+    if(latest.revision===s.work.revision&&latest.read===s.work.activity.read&&latest.inbox===s.inboxRevision&&snapshotsMatch()){
       if(sync)sync.textContent='已同步 · v'+latest.revision;
       return;
     }

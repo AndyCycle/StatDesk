@@ -38,6 +38,8 @@ def test_progress_question_returns_current_permitted_work_and_never_calls_model(
     assert [t["id"] for t in ask(team.pm,"基线表进度如何？")["tasks"]]==[two["id"]]
     assert [t["id"] for t in ask(team.pm,"REQ-"+str(r["id"])+" 进度如何？")["tasks"]]==[one["id"]]
     assert ask(team.pm,"哪些表待签收？")["tasks"]==[]
+    assert ask(team.pm,"哪些表待审核？")["tasks"]==[]
+    assert ask(team.pm,"Which tables are due today?")["tasks"]==[]
     assert [t["id"] for t in ask(team.pm,"哪些表到期未交付？")["tasks"]]==[one["id"]]
     post(team.pm,p+f"/tasks/{one['id']}",rev=one["rev"],action="schedule",note="重新排期",priority="high",due=tomorrow)
     latest=ask(team.pm,"请查逾期的交付任务")
@@ -49,6 +51,13 @@ def test_progress_question_returns_current_permitted_work_and_never_calls_model(
                                                 output="T14.2.6",due=date.today().isoformat()))
     combined=ask(team.pm,"本周到期及延期的任务")
     assert {two["id"],three["id"]}<={x["id"] for x in combined["tasks"]}
+    previous=ask(team.pm,"本周到期和上周的逾期项")
+    assert two["id"] not in {t["id"] for t in previous["tasks"]}
+    assert three["id"] in {t["id"] for t in previous["tasks"]}
+    assert [x["id"] for x in ask(team.pm,"各项目今天应该交但尚未发出的表？")["tasks"]]==[three["id"]]
+    assert [x["id"] for x in ask(team.pm,"逾期未发出的表？")["tasks"]]==[two["id"]]
+    assert ask(team.pm,"Show outstanding deliverables across my studies")["scope"]=="portfolio"
+    assert [x["id"] for x in ask(team.pm,"T14.2.6 已经发出了吗，有人签收了吗？")["tasks"]]==[three["id"]]
     other_id=post(team.admin,"/api/projects",code="NEXT",title="第二项目")["id"]
     q=f"/api/projects/{other_id}"
     for name in ("analyst","reviewer","mw"):

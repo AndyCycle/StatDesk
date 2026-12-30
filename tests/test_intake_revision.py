@@ -24,6 +24,31 @@ def test_duplicate_and_safety_phrasings_require_clinical_context():
     assert not draft_outputs("检查 PT 的单位与时间。","pv")
 
 
+def test_unsupported_designs_and_individual_safety_requests_do_not_reach_model_or_draft(team):
+    pm,pv=team.add("pm"),team.add("pv")
+    p=team.p
+    for text in ["估算两组率比较的样本量","按 2:1 随机的两组均值比较需要多少样本量？",
+                 "请估算单臂研究样本量","Power calculation for unequal allocation of two groups"]:
+        assert post(pm,p+"/triage",text=text)["mode"]=="manual"
+    assert post(pm,p+"/triage",text="1:1 随机，估算两独立组均值比较样本量")["tools"]==["size"]
+    for text in ["为一名受试者创建 ICSR 并递交","请代为填报一份 SAE","Prepare an expedited safety report for this patient"]:
+        result=post(pv,p+"/triage",text=text,engine={"provider":"bundled","model":"unused"})
+        assert result["mode"]=="external" and result["suggestion"] is None
+        assert pv.post(p+"/requests",json=dict(title="安全性",body=text,due="2027-01-01")).status_code==422
+    assert post(pv,p+"/triage",text="按组统计 SAE 发生人数，不含个例叙述。")["tools"]==["ae"]
+
+
+def test_short_handover_notes_do_not_turn_holds_or_timesheets_into_work(team):
+    lead=team.add("lead")
+    ask=lambda msg:post(lead,team.p+"/triage",text=msg)
+    assert ask("Please list non-unique subject and visit keys in ADVS.")["tools"]==["qc"]
+    assert ask("图 F14.3.1 画一个 K-M 曲线")["tools"]==["survival"]
+    for msg in ["暂缓安全性汇总，待编码确认。","先别跑 ANCOVA","Please hold off on the MMRM."]:
+        paused=post(lead,team.p+"/triage",text=msg,engine={"provider":"bundled","model":"unused"})
+        assert paused["mode"]=="clarify" and paused["suggestion"] is None
+    assert ask("上周报的工时和预算有差距，为什么？")["mode"]=="clarify"
+
+
 def test_quality_vocabulary_progress_and_missing_value_treatment(team):
     p=team.p
     dm,pm=team.add("dm"),team.add("pm")
@@ -66,7 +91,7 @@ def test_applicant_replies_are_used_and_superseding_instructions_need_review(tea
     before=lead.get(draft).raise_for_status().content
     post(lead,url,rev=1,action="clarify",note="需加 T15.1.1 生存分析吗？")
     assert mw.post(url,json=dict(action="reply",rev=2,note="请帮忙上报 SAE")).status_code==422
-    post(mw,url,rev=2,action="reply",note="另请加 T14.1.1 基线表。")
+    post(mw,url,rev=2,action="reply",note="另加 T14.1.1 基线表，排期同前。")
     r=get(lead,url)
     assert r["body"]==req["body"] and not r["draft_warnings"]
     assert r["outputs"]==[{"output":"T14.2.1","tool":"ancova"},{"output":"T14.1.1","tool":"baseline"}]

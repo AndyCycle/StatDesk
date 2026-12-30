@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 // Render the real page functions without driving a user's desktop or opening a file dialog.
 globalThis.document={querySelector:()=>({addEventListener(){}})};
 const {s}=await import('../statdesk/web/ui.js');
-const {workPages}=await import('../statdesk/web/board.js');
+const {workPages,snapshotsMatch}=await import('../statdesk/web/board.js');
 const {shell}=await import('../statdesk/web/views.js');
 const {progressAnswer}=await import('../statdesk/web/flows.js');
 
@@ -15,7 +15,8 @@ function project(role){
     requests:[{id:4,uid:2,department:'mw',external_id:'MW-017',title:'<外部标题>',author:'user',status:'new',priority:'normal'}],
     transfers:[{id:5,bid:1,alias:'ADSL'}],handoffs:[{id:6,batch:'FINAL',uid:8,output:'T14.2.1'}],
     jobs:[],people:[],queries:[],revision:13,activity:{read:10,unread:2}};
-  s.activity={...s.work.activity,next:9,items:[
+  s.brief=null;
+  s.activity={...s.work.activity,revision:13,next:9,items:[
     {id:13,entity:'task',target:3,label:'调整排期',schedule:{old_due:'2027-05-01',new_due:'2027-05-03',old_priority:'normal',new_priority:'urgent'}},
     {id:11,entity:'request',target:4,label:'提交需求'},
     {id:10,entity:'transfer',target:5,label:'退回数据'},
@@ -23,6 +24,36 @@ function project(role){
   ].map(x=>({...x,created:'2027-03-01T00:00:00Z',role:'lead',author:'林统计'}))};
   s.page='activity';
 }
+test('mismatched project and personal read snapshots must not look current',()=>{
+  project('mw');
+  assert.ok(snapshotsMatch());
+  s.activity.revision=12;
+  assert.equal(snapshotsMatch(),false);
+  assert.doesNotMatch(workPages.activity(),/已同步/);
+  s.activity.revision=13;
+  s.work.activity.read=11;
+  assert.equal(snapshotsMatch(),false);
+  s.activity=null;
+  assert.ok(snapshotsMatch());
+  s.brief={revision:12};
+  assert.equal(snapshotsMatch(),false);
+});
+test('upgraded tasks use the same visible status in badges, filters and row matching',()=>{
+  project('pm');
+  Object.assign(s.work.tasks[0],{status:'approved',needs_rerun:true,priority:'normal'});
+  const view=workPages.tasks();
+  assert.match(view,/data-state="invalidated"/);
+  assert.match(view,/value="invalidated"/);
+  assert.doesNotMatch(view,/value="approved"/);
+});
+test('a former requester can reach the issued package without opening a reassigned request',()=>{
+  project('mw');
+  s.work.requests=[];
+  Object.assign(s.work.handoffs[0],{tid:3,uid:2,status:'sent'});
+  const view=workPages.tasks();
+  assert.match(view,/data-do="handoff" data-id="6"/);
+  assert.doesNotMatch(view,/data-do="request"/);
+});
 test('the read marker is attached to the displayed snapshot and only permitted actions are linked',()=>{
   project('pm');
   s.work.requests[0].uid=8;

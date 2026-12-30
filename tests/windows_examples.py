@@ -13,6 +13,7 @@ from openpyxl import load_workbook
 from conftest import require_live_sas
 from statdesk.data import sha
 from test_team import get,post,complete_practice
+from test_register import send
 from windows_upgrade import edition
 
 
@@ -66,11 +67,25 @@ def test_packaged_training_with_samples(tmp_path):
             post(actor,route,rev=handoff["rev"],action="ack",note="核对虚构演练交接")
         files["PM-Progress.xlsx"]=team.pm.get(p+"/brief.xlsx").raise_for_status().content
         book=load_workbook(BytesIO(files["PM-Progress.xlsx"]))
-        summary,detail=book.worksheets
-        assert [w.title for w in (summary,detail)]==["批次进度","交付清单"]
+        summary,detail,scope=book.worksheets
+        assert book.sheetnames==["批次进度","交付清单","范围核对"]
+        assert scope.max_row==1
+        assert any(row[8:]==(3,0) for row in list(summary.values)[1:])
         assert sorted(row[6] for row in list(summary.values)[1:])==[1,3]
         assert detail.max_row==5 and all(c.data_type!="f" for ws in book for row in ws for c in row)
         assert "0.1576" not in str(list(detail.values))
+        for role,label in names.items():
+            actor=getattr(team,role)
+            data=actor.get(p+"/register.xlsx?example=true").raise_for_status().content
+            preview=send(actor,p,data).raise_for_status().json()
+            assert not preview["errors"] and preview["rows"][0]["external_id"]==label+"-TRIAL-01"
+            registered=send(actor,p,data,preview["token"]).raise_for_status().json()
+            assert registered["created"]==1 and send(actor,p,data,preview["token"]).json()["created"]==0
+            receipt=load_workbook(BytesIO(actor.get(p+"/receipts.xlsx").raise_for_status().content)).active
+            assert receipt.max_row==2 and receipt["D2"].value=="REQ-"+str(registered["rows"][0]["iid"])
+            files[label+"-Register.xlsx"]=data
+        assert post(team.pm,p+"/triage",text="各项目哪些表到期未交付？")["progress"]["tasks"]==[]
+        assert load_workbook(BytesIO(lead.get(p+"/receipts.xlsx").raise_for_status().content)).active.max_row==5
     dest.mkdir(parents=True)
     for name,data in files.items():
         (dest/name).write_bytes(data)

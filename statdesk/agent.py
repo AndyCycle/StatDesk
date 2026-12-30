@@ -93,11 +93,11 @@ RULES = [
     ("qc", r"质控|核查数据|查重|重复(?!测量|给药|用药|剂量|事件)|缺失率|检查数据|数据质量|质量检查|QC(?![a-z])|duplicate|missing (?:values|data)|data quality|"
            r"空值(?:率|比例|占比|数量|个数)|(?:主键|复合键|联合键|组合键|键值|USUBJID)\s*(?:是否|的)?唯一|"
            r"同一(?:个|名)?(?:受试者|受试者编号|编号|USUBJID).{0,12}(?:两行|多行|多条记录|出现两次)|"
-           r"\b(?:null|blank) (?:rates?|counts?|values?|proportions?)\b|"
+           r"\b(?:null|blank) (?:rates?|counts?|values?|proportions?)\b|\bnon[- ]?unique\b.{0,36}\b(?:keys?|identifiers?|records?)\b|"
            r"\b(?:primary|composite|subject) keys?\s+(?:is |are )?unique|uniqueness of (?:the )?(?:primary |composite )?key"),
     ("ae", r"不良事件|安全性汇总|TEAE|ADAE|(?<![a-z])S?AEs?(?![a-z])|adverse events?|"
            r"(?<![a-z])(?:SOC|PT)(?![a-z]).{0,20}事件.{0,10}(?:人数|例次|次数|例数)"),
-    ("survival", r"生存|Kaplan|log.?rank|(?<![a-z])KM(?![a-z])|删失|survival|time.to.event"),
+    ("survival", r"生存|Kaplan|log.?rank|(?<![a-z])K[-–]?M(?![a-z])|删失|survival|time.to.event"),
     ("binary", r"二分类|应答率|缓解率|Fisher|风险差|binary endpoint|response rate|risk difference"),
     ("mmrm", r"MMRM|重复测量混合模型"),
     ("ancova", r"协方差(?!结构|矩阵)|ANCOVA|调整基线|校正基线|analysis of covariance"),
@@ -119,9 +119,11 @@ OFFLINE_HINTS = {
 
 
 SAFETY_CASE=(r"个例(?:快速)?(?:安全性)?报告|(?:SAE|SUSAR|ICSR|严重不良事件)\s*(?:的\s*)?(?:个例|(?:快速|加急|紧急)报告|(?:立即|快速|加急|紧急)?上报)|"
-             r"(?:上报|报送|提交|报告)(?:一例|疑似)?\s*(?:SAE|SUSAR|ICSR|严重不良事件)|"
-             r"individual case safety report|(?:report|submit|file)\s+(?:an? )?(?:serious adverse event|SAE|SUSAR|ICSR)\b")
-NEGATION=r"暂不|不做|不要|不需要|无需|不要求|不分析|不用|取消|跳过|不必|\b(?:do not|don't|skip|omit|without)\b"
+             r"(?:上报|报送|提交|报告|填报|递交)\s*(?:一例|一份|疑似)?\s*(?:SAE|SUSAR|ICSR|严重不良事件)|"
+             r"(?:创建|录入|生成|填写)\s*(?:一份)?\s*ICSR|(?:individual case|expedited) safety report|"
+             r"(?:report|submit|file)\s+(?:an? )?(?:serious adverse event|SAE|SUSAR|ICSR)\b")
+NEGATION=(r"暂不|暂缓|暂停|先别|搁置|不做|不要|不需要|无需|不要求|不分析|不用|取消|跳过|不必|"
+          r"\b(?:do not|don't|skip|omit|without|hold off|on hold|postpone)\b")
 UNAUDITED_CLAIM=(r"(?:已|已经)(?:经由\s*SAS\s*|\s*SAS\s*)?(?:运行|计算|执行|完成|上报|审批|批准|签发|发送|提交)|"
                  r"(?:p\s*(?:值|[- ]?value)?|均值差?|效应量|调整均值差|发生率|样本量|HR|OR|RR)\s*(?:为|是|等于|[=:：<>≤≥])\s*[-+.0-9]|"
                  r"(?:\d+%?\s*(?:CI|置信区间)\s*[=:：\[(]|(?:study|analysis|report) (?:was |has been )?(?:approved|run|completed|sent))")
@@ -149,9 +151,14 @@ def stated_methods(text):
 
 
 def unsupported(text):
-    return bool(re.search(UNSUPPORTED,text,re.I) or
-                (re.search(r"样本量|样本数|sample size|power calculation",text,re.I) and
-                 re.search(r"生存|事件数|应答率|二分类|率差|非劣|优效界值|survival|time.to.event|binary|proportions?|response rate",text,re.I)))
+    if re.search(UNSUPPORTED,text,re.I):
+        return True
+    if not re.search(r"样本量|样本数|把握度|sample size|power calculation",text,re.I):
+        return False
+    # The only design in the SAS template uses equal allocation of two independent means.
+    return bool(re.search(r"生存|事件数|应答率|二分类|率差|[两二双]组率|单臂|单组|不等比例|优效界值|"
+                          r"survival|time.to.event|binary|proportions?|response rate|single.arm|unequal allocation",text,re.I)
+                or any(a!=b for a,b in re.findall(r"(?<!\d)([1-9])\s*[:：]\s*([1-9])(?!\d)",text)))
 
 
 def stated_fields(text,columns,tool):

@@ -13,6 +13,7 @@ def test_read_cursor_is_personal_monotonic_and_limited_to_what_was_available(tea
     old=first["items"][0]["id"]
     post(team.admin,p+f"/requests/{r['id']}",action="clarify",rev=1,note="仅在详情显示的要求")
     v=get(a,p+"/work/version")
+    assert first["revision"]<v["revision"]==get(a,p+"/activity")["revision"]
     assert get(a,p+"/work")["activity"]=={"read":0,"unread":2}
     assert b.post(p+"/activity/read",json={"through":old}).status_code==403
     assert post(a,p+"/activity/read",through=old)=={"read":old,"unread":1}

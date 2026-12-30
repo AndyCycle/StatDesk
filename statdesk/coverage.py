@@ -4,7 +4,8 @@ import json
 from .coordination import check
 
 BASIS=("source","shell","cutoff")
-PROBLEMS={"missing":"缺少输出","extra":"清单外输出","mismatch":"需求或方法不符","recipient":"接收人变更"}
+PROBLEMS={"missing":"缺少输出","extra":"清单外输出","mismatch":"需求或方法不符","recipient":"接收人变更",
+          "supplement":"确认后收到补充资料"}
 
 
 def latest(db,pid,bid=None):
@@ -14,7 +15,14 @@ def latest(db,pid,bid=None):
                (SELECT max(eid) FROM batch_scopes WHERE {where} GROUP BY bid)""",param)}
 
 
-def compare(record,batch,tasks):
+def supplements(db,pid):
+    # Both confirmation and replies are serialized under the project lock. Assignment also
+    # bumps the request revision but does not change what the applicant requested.
+    return {r["target"]:r["reply"] for r in db.execute("""SELECT target,max(id) reply FROM work_events
+            WHERE pid=? AND entity='request' AND label='补充资料' GROUP BY target""",(pid,))}
+
+
+def compare(record,batch,tasks,replies):
     # A creation-time requirement has no approved output list until a lead records one.
     if record["items"] is None:
         return {"event":record["eid"],"pending":True,"items":[],"differences":[],"basis_changed":False}
@@ -29,6 +37,8 @@ def compare(record,batch,tasks):
             issue="mismatch"
         elif task["applicant"]!=item["recipient"]:
             issue="recipient"
+        elif replies.get(item["iid"],0)>record["eid"]:
+            issue="supplement"
         else:
             continue
         differences.append({"output":item["output"],"issue":issue})
@@ -49,5 +59,5 @@ def issues(report):
 def require_match(db,pid,batch,tasks):
     row=latest(db,pid,batch["id"]).get(batch["id"])
     if row:
-        problems=issues(compare(row,batch,tasks))
+        problems=issues(compare(row,batch,tasks,supplements(db,pid)))
         check(not problems,"请先核对交付范围清单。"+"、".join(problems[:5]))
