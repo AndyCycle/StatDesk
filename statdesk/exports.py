@@ -11,14 +11,26 @@ def clean(value):
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", str(value))
 
 
+def simulated(item):
+    return item["demo"] or item["result"]["sas"].get("training",False)
+
+
+def usage(item):
+    return item.get("release") or ("模拟数据，仅供演练" if simulated(item) else "内部校对 · 禁止交付")
+
+
 def metadata(item):
     sas = item["result"]["sas"]
+    if item.get("release"):
+        return [["使用范围",item["release"]],["项目编号",item["code"]],["输出编号",sas["output_id"]],
+                ["分析记录",str(item["id"])],["表壳",item["shell"]],["分析依据",item["plan"]["source"]],
+                ["截止日期",item["plan"]["cutoff"]],["分析 SHA-256",item["digest"]]]
     rows = [["项目", f"{item['code']} · {item['project']}"], ["记录", f"#{item['id']} · StatDesk {item['version']}"],
             ["输出编号",sas["output_id"]],["生成时间 (UTC)", item["created"]], ["分析者", item["author"]], ["状态", STATE[item["state"]]],
             ["统计程序",f"SAS {sas['version']} · PROC {sas['procedure']} · analysis.sas"],
             ["作业",sas["job"]],["日志核查",f"RC {sas['rc']} · ERROR {sas['errors']} · WARNING {sas['warnings']}"],
             ["程序 SHA-256",sas["program_sha"]],["日志 SHA-256",sas["log_sha"]],["存档 SHA-256",item["archive_sha"]]]
-    if item["demo"]:
+    if simulated(item):
         rows.insert(0, ["使用范围", "模拟数据，仅供演练"])
     if item["reviewer"]:
         rows.extend([["复核人", item["reviewer_name"]], ["复核时间 (UTC)", item["reviewed"]], ["复核意见", item["comment"]]])
@@ -64,7 +76,7 @@ def xlsx(item):
         w = widths or [36]+[22]*(len(headers)-1)
         for j, size in enumerate(w, 1):
             ws.column_dimensions[get_column_letter(j)].width = size
-        scope = "模拟数据  ·  " if item["demo"] else ""
+        scope = usage(item)+"  ·  "
         info = f"{scope}{item['code']}    /    {result['sas']['output_id']}    /    #{item['id']}    /    {STATE[item['state']]}    /    {item['created']}\n{subtitle(item)}"
         ws.oddFooter.left.text = f"StatDesk  /  SAS  /  {result['sas']['job']}"
         ws.oddFooter.right.text = "&P / &N"
@@ -117,6 +129,7 @@ def docx(item,figure=None):
     from docx import Document
     from docx.enum.section import WD_ORIENT
     from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt, Cm, RGBColor
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
@@ -134,9 +147,13 @@ def docx(item,figure=None):
         style.font.name, style.font.size, style.font.color.rgb = "Calibri", Pt(size), RGBColor.from_string(color)
         style.element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), "微软雅黑")
         style.paragraph_format.space_after = Pt(5)
+    for border in doc.styles["Title"].element.xpath("./w:pPr/w:pBdr/w:bottom"):
+        border.set(qn("w:val"),"nil")
+    doc.styles["Heading 1"].paragraph_format.space_before=Pt(12)
+    doc.styles["Heading 1"].paragraph_format.keep_with_next=True
     section.header.paragraphs[0].text = f"研衡    /    STATDESK        {item['code']}    ·    {report['sas']['output_id']}    ·    #{item['id']}"
     footer = section.footer.paragraphs[0]
-    footer.text = ("模拟数据    ·    " if item["demo"] else "内部分析    ·    ") + STATE[item["state"]]+"    ·    SAS "+report["sas"]["job"]+"    ·    "
+    footer.text = usage(item)+"    ·    "+STATE[item["state"]]+"    ·    SAS "+report["sas"]["job"]+"    ·    "
     for i,key in enumerate(("PAGE","NUMPAGES")):
         if i:
             footer.add_run(" / ")
@@ -146,12 +163,15 @@ def docx(item,figure=None):
     doc.add_heading(clean(item["title"]), 0)
     doc.add_paragraph(clean(f"{item['project']}    /    {item['author']}    /    {STATE[item['state']]}"))
     doc.add_paragraph(clean(subtitle(item)))
-    if item["demo"]:
+    if simulated(item) and not item.get("release"):
         doc.add_paragraph("以下为模拟数据演示。")
 
     def table(headers, rows, first=.0):
         grid = doc.add_table(rows=0, cols=len(headers))
-        grid.style = "Light Shading Accent 1"
+        grid.style = "Normal Table"
+        # Only align a column as numeric when every formatted SAS cell supports it.
+        numeric={j for j,values in enumerate(zip(*rows)) if not first and
+                 all(re.match(r"^(?:[-+<≤>≥]?\s*\d|NE$|—$)",str(v)) for v in values)}
         if first:
             width = section.page_width - section.left_margin - section.right_margin
             grid.autofit = False
@@ -163,16 +183,20 @@ def docx(item,figure=None):
                 row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
             if all(len(str(v))<300 for v in values):
                 row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
-            for c, val in zip(row.cells, values):
+            for j,(c,val) in enumerate(zip(row.cells, values,strict=True)):
                 c.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
                 p = c.paragraphs[0]
+                p.paragraph_format.keep_with_next=not i or (len(rows)<=3 and i<len(rows))
+                if j in numeric:
+                    p.alignment=WD_ALIGN_PARAGRAPH.RIGHT
                 p.paragraph_format.space_before = p.paragraph_format.space_after = Pt(3)
                 r = p.add_run(clean(val))
-                r.font.size = Pt(9)
-                if not i:
+                r.font.size = Pt(9.5)
+                if not i or i%2:
                     fill = OxmlElement("w:shd")
-                    fill.set(qn("w:fill"), "08796D")
+                    fill.set(qn("w:fill"), "08796D" if not i else "EAF3F3")
                     c._tc.get_or_add_tcPr().append(fill)
+                if not i:
                     r.font.color.rgb, r.bold = RGBColor.from_string("FFFFFF"), True
     if item["tool"] != "sap":
         table([v["label"] for v in report["metrics"]], [[v["value"] for v in report["metrics"]]])
@@ -189,9 +213,11 @@ def docx(item,figure=None):
         doc.add_picture(io.BytesIO(figure),width=Cm(20 if wide else 16.8))
         doc.paragraphs[-1].alignment=1
     doc.add_heading("方法与说明", 1)
-    for text in report["notes"]:
-        doc.add_paragraph(clean(text))
-    doc.add_heading("分析与复核记录", 1)
+    for index,text in enumerate(report["notes"],1):
+        fmt=doc.add_paragraph(clean(text)).paragraph_format
+        fmt.keep_together=True
+        fmt.keep_with_next=index<len(report["notes"])
+    doc.add_heading("交付版本与来源" if item.get("release") else "分析与复核记录", 1)
     table(["属性", "详情"], metadata(item), .25)
     stream = io.BytesIO()
     doc.save(stream)
@@ -231,7 +257,7 @@ def rtf(item,figure=None):
     """Paginate only SAS-emitted cells, independent of the SAS client's EMF fonts."""
     r = item["result"]
     meta = r["sas"]
-    label = "模拟数据，仅供演练" if item["demo"] else "内部分析"
+    label = usage(item)
     width = 14678
     out = [r"{\rtf1\ansi\ansicpg1252\deff0\uc1",
            r"{\fonttbl{\f0\fswiss\fcharset134 Microsoft YaHei;}{\f1\fswiss Arial;}}",

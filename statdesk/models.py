@@ -15,7 +15,7 @@ from . import DeskError
 
 class Engine(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    provider: Literal["offline", "ollama", "openai", "intranet", "bundled"] = "offline"
+    provider: Literal["offline", "ollama", "openai", "intranet", "bundled", "managed"] = "offline"
     port: int = Field(11434, ge=1, le=65535)
     model: str = Field("", max_length=160)
     structured: bool = True
@@ -32,7 +32,24 @@ DEEPSEEK = "https://api.deepseek.com"
 NETWORKS = [ip_network(s) for s in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 
 
+def team_engine():
+    """Pin one server-side loopback model for shared use. No endpoint is supplied by the client."""
+    provider=os.getenv("STATDESK_TEAM_PROVIDER","")
+    model=os.getenv("STATDESK_TEAM_MODEL","").strip()
+    if not provider and not model:
+        return None
+    if provider not in ("ollama","openai") or not model or cloud_name(model) or any(ord(c)<32 for c in model):
+        raise DeskError("请在服务器指定 ollama 或 openai 及有效的本地模型 ID。")
+    try:
+        return Engine(provider=provider,model=model,port=os.getenv("STATDESK_TEAM_PORT",
+                      "11434" if provider=="ollama" else "1234"))
+    except ValueError:
+        raise DeskError("团队模型端口或 ID 格式不正确。") from None
+
+
 def local_target(engine: Engine, runtime=None) -> Target:
+    if engine.provider=="managed":
+        raise DeskError("共享模型须由服务器配置。",403)
     if engine.provider == "bundled":
         if not runtime:
             raise DeskError("未配置随附的本机模型。")

@@ -1,4 +1,6 @@
 /* Exact verification of frozen result rows in the same order. */
+/* The reporting ODS destinations have closed. PROC COMPARE needs an active destination on SAS 9.4. */
+ods listing;
 %macro sd_lines(source,ds);
  data &ds(compress=char);
   length line $32767;

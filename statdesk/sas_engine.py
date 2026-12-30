@@ -40,6 +40,8 @@ CHECKS = {
     "AE_FLAG": "没有与给定治疗期标志匹配的记录。请确认标志值和数据范围。",
     "LEVELS": "单个分类变量超过 50 个水平或名称过长，请核对变量类型。",
     "QUALITY": "SAS 内部一致性检查未通过，请复核输入及分析计划。",
+    "QC_INPUT": "独立核对表包含缺失值或超出 SAS 读取范围的数值。",
+    "CROSSCHECK": "两种 SAS 计算路径交叉核对不一致，已阻止入库。请核对分析程序和日志。",
     "REPRO": "PROC COMPARE 发现复算结果与原记录有差异，已阻止发布。请查看作业日志。",
     "EXTREME": "数值超出当前显示精度或方法范围，请核对单位和数值范围。",
 }
@@ -244,7 +246,8 @@ def execute(tables, build, collect, *, audit=None, reference=None, require_repor
                "-locale","en_US","-encoding","UTF-8","-sysparm","STATDESK"]
         start=time.monotonic()
         try:
-            proc=subprocess.run(cmd,cwd=folder,**background_start(),timeout=240)
+            env={k:v for k,v in os.environ.items() if not k.upper().startswith("STATDESK_")}
+            proc=subprocess.run(cmd,cwd=folder,env=env,**background_start(),timeout=240)
         except subprocess.TimeoutExpired:
             raise SASFailure("独立 SAS 批处理超过 240 秒，已关闭该作业。",job,"SAS batch timeout") from None
         except OSError:

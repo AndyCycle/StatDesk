@@ -93,5 +93,5 @@ def test_roles_sessions_and_project_boundaries(client,app,users):
     assert client.get("/api/state").json()["user"] is None
     assert client.get(url).status_code==401
     with storage.connect(app.state.path) as db:
-        assert db.execute("SELECT count(*) FROM sessions WHERE uid=?",(reviewer,)).fetchone()[0]==0
-        assert db.execute("SELECT password FROM users WHERE id=?",(analyst,)).fetchone()[0] != users["analyst"]["password"]
+        assert db.execute("SELECT count(*) AS n FROM sessions WHERE uid=?",(reviewer,)).fetchone()["n"]==0
+        assert db.execute("SELECT password FROM users WHERE id=?",(analyst,)).fetchone()["password"] != users["analyst"]["password"]

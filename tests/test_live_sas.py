@@ -78,6 +78,7 @@ def test_methods_refdata_and_exports(client,key):
     for name,value in expected.items():
         assert result["numbers"][name]==pytest.approx(value,rel=1e-9,abs=1e-12)
     if key=="ancova":
+        assert result["crosscheck"]=={"method":"REG","units":9,"tolerance":1e-8}
         assert result["numbers"]["included"]==[73,73]
         assert result["numbers"]["excluded"]==[3,3]
         assert result["numbers"]["groups"]==["安慰剂组","试验组"]
@@ -90,6 +91,7 @@ def test_methods_refdata_and_exports(client,key):
             assert series["points"][0][:2]==[0,1]
             assert all(point[1] is not None for point in series["points"])
     if key=="ae":
+        assert result["crosscheck"]=={"method":"FREQ / SORT / SUMMARY","units":27,"tolerance":0}
         assert meta["procedure"]=="SQL"
         assert result["tables"][0]["rows"][0]==["任何 TEAE","合计","31 (39.2%) [63]","27 (34.2%) [51]","58 (36.7%) [114]"]
     blob=exported(client,url,"zip")
@@ -113,6 +115,14 @@ def test_methods_refdata_and_exports(client,key):
             assert result["tables"][2]["rows"][-1][0]=="第 12 周"
     assert json.loads(exported(client,url,"json"))==record
     word=Document(io.BytesIO(exported(client,url,"docx")))
+    if key=="qc":
+        paragraphs=word.paragraphs
+        start=next(i for i,p in enumerate(paragraphs) if p.text=="方法与说明")+1
+        notes=paragraphs[start:start+len(result["notes"])]
+        assert [p.text for p in notes]==result["notes"]
+        assert all(p.paragraph_format.keep_with_next for p in notes[:-1])
+    for table in word.tables:
+        assert all(cell.paragraphs[0].paragraph_format.keep_with_next for cell in table.rows[0].cells)
     assert word.tables and meta["output_id"] in word.sections[0].header.paragraphs[0].text
     excel=load_workbook(io.BytesIO(exported(client,url,"xlsx")))
     assert excel["概览"]["A1"].value==record["title"]
@@ -137,7 +147,28 @@ def test_methods_refdata_and_exports(client,key):
         for part,digest in manifest["staged"].items():
             assert sha(z.read("replay/"+part))==digest
     assert client.post(url+"/review",json={"action":"submit"}).status_code in (403,422)
+    repeated=post(client,url+"/reproduce")
+    assert repeated["result"]["numbers"]==result["numbers"]
+    assert repeated["result"]["sas"]["warnings"]==0
+    assert set(repeated["result"]["sas"]["compared"])=={n[:-4] for n in manifest["files"] if n.endswith(".tsv")}
     print(key,meta["job"],meta["procedure"],"RC",meta["rc"],flush=True)
+
+
+def test_qc_flags_keep_field_names_when_columns_move():
+    table=demo_tables()[0][1]
+    fields=["SAFFL","FASFL","ITTFL","PPROTFL","ppsfl","TRTEMFL"]
+    table["columns"].extend(fields[2:])
+    expected={}
+    for count,name in enumerate(fields):
+        for i,row in enumerate(table["rows"]):
+            row[name]="X" if i<count else "Y"
+        expected["flag_"+name.lower()]=count
+    for columns in [table["columns"],table["columns"][::-1]]:
+        result,_=analyse(Plan(**CASES["qc"][0]),[table|{"columns":columns}],[],dict(code="QC",demo=1),"demo")
+        assert {k:v for k,v in result["numbers"].items() if k.startswith("flag")}==expected
+        display=dict(result["tables"][0]["rows"])
+        for name in fields:
+            assert display[name.upper()+" 标记超出 Y/N/空值"]==str(expected["flag_"+name.lower()])
 
 
 def test_sas_readers_from_native_sas_dataset():
@@ -168,7 +199,10 @@ def test_connection_and_reproduction(client):
     assert repeated["parent"]==rid and repeated["id"]!=rid
     assert repeated["result"]["numbers"]==item["result"]["numbers"]
     assert repeated["result"]["sas"]["job"]!=item["result"]["sas"]["job"]
-    assert len(repeated["result"]["sas"]["compared"])==9
+    assert set(repeated["result"]["sas"]["compared"])=={
+        "arms","lsm","descriptive","disposition","observed","adjusted",
+        "comparison_result","metrics","numbers","crosscheck"
+    }
     package=client.post(DEMO+"/runs/"+str(repeated["id"])+"/replay-package",json={"confirm_data":True})
     with zipfile.ZipFile(io.BytesIO(package.content)) as z:
         assert "replay/ref_numbers.tsv" in z.namelist()
@@ -285,3 +319,73 @@ def test_primary_endpoint_from_original_csv():
     for key,stat in zip(["difference","se","lower","upper","p"],stats,strict=True):
         assert float(stat)==pytest.approx(expected[key],abs=1e-10)
     print("PROC REG raw CSV confirm",rows[0],flush=True)
+
+
+def test_safety_cells_from_raw_csv_independent_of_the_reporting_sql(client):
+    """Compare every TEAE cell with a separate SAS DATA step, SORT and SUMMARY path."""
+    import tempfile
+    from pathlib import Path
+    from statdesk.sas_engine import read_rows
+    folder=Path(__file__).parents[1]/"examples"/"HZN-204"
+    program=(folder/"verify_teae.sas").read_text(encoding="utf-8")
+    production=post(client,DEMO+"/runs",CASES["ae"][0])
+    archive=exported(client,DEMO+f"/runs/{production['id']}","zip")
+    with tempfile.TemporaryDirectory() as tmp,zipfile.ZipFile(io.BytesIO(archive)) as z:
+        for name in ("ADSL.csv","ADAE.csv"):
+            (Path(tmp)/name).write_bytes((folder/name).read_bytes())
+        (Path(tmp)/"joined.tsv").write_bytes(z.read("joined.tsv"))
+        code=f"filename qcdir '{tmp}';\n"+program+"\n%step(independent_teae);"
+        check=execute([],lambda _:code,lambda p:read_rows(p,"qc_safety",4))
+        # Change one reported numerator while leaving both input CSVs intact.
+        reported=read_rows(Path(tmp),"joined",8)
+        reported[0][-2]="999"
+        with (Path(tmp)/"joined.tsv").open("w",encoding="utf-8",newline="") as f:
+            csv.writer(f,delimiter="\t").writerows(reported)
+        with pytest.raises(SASFailure) as err:
+            execute([],lambda _:code,lambda p:read_rows(p,"qc_safety",4))
+        assert "QC_TEAE_MISMATCH SYSINFO=" in err.value.log
+    assert len(check)==1
+    cells,subjects,affected,events=map(int,check[0])
+    assert cells==3*len(production["result"]["tables"][0]["rows"])
+    assert (subjects,affected,events)==(158,58,114)
+    print("Independent SAS TEAE comparison",check[0],flush=True)
+
+
+@pytest.mark.parametrize("key,module,marker,altered",[
+    ("ancova","means","%number(difference,estimate)","%number(difference,estimate+0.1)"),
+    ("ae","ae","%dump(joined,","data joined; set joined; if _n_=1 then n=n+1; run; %dump(joined,"),
+])
+def test_an_altered_primary_path_is_blocked_before_returning_a_result(monkeypatch,key,module,marker,altered):
+    from statdesk import analysis
+    original=analysis.template
+    assert marker in original(module)
+    monkeypatch.setattr(analysis,"template",lambda name:
+                        original(name).replace(marker,altered) if name==module else original(name))
+    inputs=[t for _,t in demo_tables()[:2 if key=="ae" else 1]]
+    with pytest.raises(SASFailure,match="交叉核对") as failure:
+        analyse(Plan(**CASES[key][0]),inputs,[],dict(code="QC",demo=1),"demo")
+    assert "SD_FAIL:CROSSCHECK" in failure.value.log
+
+
+def test_crosscheck_keeps_empty_groups_and_out_of_population_events_separate():
+    primary,events=[t for _,t in demo_tables()[:2]]
+    # One event for a known subject outside the analysis set. No eligible events.
+    outside=next(r for r in primary["rows"] if r["SAFFL"]!="Y")
+    events["rows"]=[dict(events["rows"][0],TRTEMFL="Y",USUBJID=outside["USUBJID"])]
+    result,_=analyse(Plan(**CASES["ae"][0]),[primary,events],[],dict(code="QC",demo=1),"demo")
+    assert result["numbers"]==dict(subjects=158,affected=0,events=0,outside=1)
+    assert result["crosscheck"]["units"]==3
+
+
+def test_practice_values_match_a_separate_sas_program_and_original_csv(tmp_path):
+    from pathlib import Path
+    from statdesk.sas_engine import read_rows
+    from statdesk.training import BENCHMARK
+    folder=Path(__file__).parents[1]/"examples"/"HZN-204"
+    for name in ("ADSL.csv","ADAE.csv","verify_ancova.sas"):
+        (tmp_path/name).write_bytes((folder/name).read_bytes())
+    program=f"filename qcdir '{tmp_path}';\n"+(folder/"verify_training.sas").read_text(encoding="utf-8")
+    values=execute([],lambda _:program+"\n%step(reference);",lambda p:read_rows(p,"practice_values",3))
+    assert len(values)==sum(map(len,BENCHMARK.values()))==24
+    for tool,k,value in values:
+        assert float(value)==pytest.approx(float(BENCHMARK[tool][k]),abs=1e-10)

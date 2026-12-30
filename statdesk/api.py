@@ -4,35 +4,35 @@ import json
 import os
 import re
 import secrets
-import sqlite3
 import time
 import zipfile
 from collections import deque
-from contextlib import contextmanager
-from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import quote
 
-from fastapi import Body, Depends, FastAPI, Request, Response
+from fastapi import Body, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from . import VERSION, DeskError
+from .access import COOKIE, DB, User, Study, Scope, PARTNERS, LABELS, STAFF, LEADS, REQUEST_LIMITS, require, lock_project, must_change
 from . import storage as store
 from .agent import CASES, TOOLS, Question, answer, test_cloud
 from .analysis import analyse
-from .data import MAX_UPLOAD, read_table, read_document, search, sha
-from .models import Engine, model_names, local_target
+from .data import MAX_UPLOAD, read_document, search, sha
+from .models import Engine, model_names, local_target, team_engine
 from .runtime import MODEL
 from .plan import SAP_FIELDS, OUTPUTS, Plan
-from .profiles import profiles
+from .operations import attachment, import_table, sas_job
 from . import sas_engine as sas
+from . import jobs, reporting, trace, work
+from .coordination import event
+from .quality import check_submission
+from .triage import engine_access
 
 STATIC = Path(__file__).resolve().parent / "web"
-COOKIE = "statdesk_session"
 LIFETIME = 8*3600
 
 
@@ -46,7 +46,7 @@ class Login(Input):
 
 
 class Account(Login):
-    role: Literal["analyst", "reviewer"]
+    role: Literal["lead", "analyst", "reviewer", "pm", "mw", "pv", "dm"]
 
 
 class Project(Input):
@@ -74,41 +74,11 @@ class ReplayExport(Input):
     confirm_data: Literal[True]
 
 
-def current_db(request: Request):
-    with store.connect(request.app.state.path) as db:
-        yield db
-
-
-DB = Annotated[sqlite3.Connection, Depends(current_db, scope="function")]
-
-
-def current_user(request: Request, db: DB):
-    user = store.get_user(db, request.cookies.get(COOKIE))
-    if not user:
-        raise DeskError("登录已到期，请重新登录。", 401)
-    return user
-
-
-User = Annotated[dict, Depends(current_user, scope="function")]
-
-
-def require(user, *roles):
-    if user["role"] not in roles:
-        raise DeskError("当前角色无权执行该操作。", 403)
-
-
-def project(pid: int, db: DB, user: User):
-    return store.project_for(db, user, pid)
-
-
-Study = Annotated[dict, Depends(project, scope="function")]
-
-
-def authenticate(db, response, uid):
+def authenticate(db, response, uid, *, secure=False,cookie=COOKIE):
     token = secrets.token_urlsafe(32)
     db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
     db.execute("INSERT INTO sessions VALUES(?,?,?)", (sha(token.encode()), uid, time.time()+LIFETIME))
-    response.set_cookie(COOKIE, token, max_age=LIFETIME, httponly=True, samesite="strict")
+    response.set_cookie(cookie,token,max_age=LIFETIME,httponly=True,samesite="strict",secure=secure)
     store.audit(db, None, uid, "登录")
     return {"ok": True}
 
@@ -117,56 +87,71 @@ def new_user(db, credentials, role):
     password = credentials.password.get_secret_value()
     if len(password.strip()) < 10:
         raise DeskError("口令需至少 10 个字符。")
-    try:
-        return db.execute("INSERT INTO users(name,role,password) VALUES(?,?,?)",
-                          (credentials.name, role, store.password_hash(password))).lastrowid
-    except sqlite3.IntegrityError:
-        raise DeskError("账户名已存在。", 409) from None
+    row = db.execute("""INSERT INTO users(name,role,password) VALUES(?,?,?)
+                        ON CONFLICT DO NOTHING RETURNING id""",
+                     (credentials.name, role, store.password_hash(password))).fetchone()
+    if not row:
+        raise DeskError("账户名已存在。", 409)
+    return row["id"]
 
 
-@contextmanager
-def sas_job(db, pid, user):
-    """Do not hold a SQLite write transaction while the SAS process runs."""
-    try:
-        yield
-    except sas.SASFailure as exc:
-        db.execute("INSERT INTO sas_failures VALUES(?,?,?)",(exc.job,pid,exc.log))
-        store.audit(db,pid,user["id"],"SAS 阻断",f"{exc.job} · {exc}")
-        db.commit()
-        raise
-    db.execute("BEGIN IMMEDIATE")
-    if not db.execute("SELECT 1 FROM users WHERE id=? AND enabled=1",(user["id"],)).fetchone():
-        raise DeskError("账户已停用。",403)
-    store.project_for(db,user,pid)
+class NewSecret(Input):
+    password: SecretStr = Field(min_length=10,max_length=128)
 
 
-def attachment(content, mime, filename):
-    return Response(content, media_type=mime, headers={
-        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"})
+class NewPassword(NewSecret):
+    current: SecretStr = Field(min_length=10,max_length=128)
 
 
-def check_submission(item):
-    plan = item["plan"]
-    if item["demo"]:
-        raise DeskError("演示项目仅用于演练，不能提交正式复核。")
-    if not (plan.get("source") and plan.get("output_id")):
-        raise DeskError("提交前请在新版本中填写方案或 SAP 版本和输出编号。")
-    if item["tool"] == "sap" and item["result"]["numbers"]["pending"]:
-        raise DeskError("请补全计划中待确认的章节并创建新版再提交。")
-    if item["tool"] not in {"sap","size"}:
-        if not plan.get("population"):
-            raise DeskError("提交前请补充分析人群说明。")
-        try:
-            date.fromisoformat(plan.get("cutoff",""))
-        except ValueError:
-            raise DeskError("提交前请填写数据截止日期，格式为 YYYY-MM-DD。") from None
-
-
-def create_app(path, runtime=None):
+def bootstrap(path,credentials):
     store.init(path)
-    app = FastAPI(title="StatDesk", docs_url=None, redoc_url=None, openapi_url=None)
+    with store.connect(path) as db:
+        store.begin(db)
+        if store.configured(db):
+            raise DeskError("管理员已经创建。",409)
+        uid=new_user(db,credentials,"admin")
+        store.audit(db,None,uid,"初始化团队管理员")
+
+
+def validate_origin(origin):
+    if not re.fullmatch(r"https://[a-zA-Z0-9][a-zA-Z0-9.-]*(?::[0-9]{1,5})?",origin):
+        raise DeskError("团队模式必须填写独立的 HTTPS 域名和端口，不含路径或用户信息。")
+
+
+def rotate(db,uid,new_password,temporary):
+    password=new_password.get_secret_value()
+    if len(password.strip())<10:
+        raise DeskError("口令需至少 10 个字符。")
+    db.execute("UPDATE users SET password=? WHERE id=?",(store.password_hash(password),uid))
+    db.execute("DELETE FROM sessions WHERE uid=?",(uid,))
+    if temporary:
+        db.execute("INSERT INTO temporary_passwords(uid) VALUES(?) ON CONFLICT DO NOTHING",(uid,))
+    else:
+        db.execute("DELETE FROM temporary_passwords WHERE uid=?",(uid,))
+
+
+def create_app(path,runtime=None,*,origin=None):
+    if origin is not None:
+        validate_origin(origin)
+        if not isinstance(path,store.Postgres):
+            raise DeskError("团队模式需要 PostgreSQL 数据库。")
+    store.init(path)
+    if origin:
+        with store.connect(path) as db:
+            if not store.configured(db):
+                raise DeskError("请先在服务器本机初始化管理员。")
+    app = FastAPI(title="StatDesk", docs_url=None, redoc_url=None, openapi_url=None,
+                  lifespan=jobs.worker_lifespan(path))
     app.state.path = path
-    failures = deque(maxlen=8)
+    app.state.runtime = runtime
+    app.state.team_mode = bool(origin)
+    app.state.managed=team_engine() if origin else None
+    app.state.training = None
+    app.state.cookie = "__Host-statdesk" if origin else COOKIE
+    app.include_router(work.router)
+    app.include_router(reporting.router)
+    app.include_router(trace.router)
+    failures = {}
 
     @app.exception_handler(DeskError)
     async def show_error(_, err):
@@ -179,17 +164,23 @@ def create_app(path, runtime=None):
         return JSONResponse({"error": f"参数格式或范围有误，请检查 {names}。"}, status_code=422)
 
     @app.middleware("http")
-    async def local_only(request: Request, call_next):
+    async def browser_boundary(request: Request, call_next):
         host = request.headers.get("host", "")
-        if not re.fullmatch(r"(127\.0\.0\.1|localhost)(:\d{1,5})?", host):
+        if app.state.training and (request.url.path in ("/api/sas/desktop","/api/models","/api/password")
+                                   or request.url.path.endswith(("/open-sas","/test-deepseek"))):
+            return JSONResponse({"error":"演练仅允许隔离的本地功能。"},403)
+        if origin:
+            if request.url.scheme!="https" or origin!=f"https://{host}":
+                return JSONResponse({"error":"请使用指定的 HTTPS 地址。"},403)
+        elif not re.fullmatch(r"(127\.0\.0\.1|localhost)(:\d{1,5})?", host):
             return JSONResponse({"error": "仅限本机访问。"}, 403)
-        origin = request.headers.get("origin")
-        if origin and origin != f"http://{host}":
+        source = request.headers.get("origin")
+        if source and source != (origin or f"http://{host}"):
             return JSONResponse({"error": "拒绝跨站请求。"}, 403)
         if request.method != "GET":
             if request.headers.get("x-statdesk") != "1":
                 return JSONResponse({"error": "请求来源无效。"}, 403)
-            limit = MAX_UPLOAD if request.url.path.endswith("/files") else 256*1024
+            limit = MAX_UPLOAD if request.url.path.endswith(("/files","/transfers")) else 256*1024
             size = request.headers.get("content-length", "")
             if not size.isdigit() or int(size) > limit or request.headers.get("transfer-encoding"):
                 return JSONResponse({"error": "文件上限 16 MB，普通请求上限 256 KB。"}, 413)
@@ -207,23 +198,33 @@ def create_app(path, runtime=None):
 
     @app.get("/api/health")
     def health():
-        return {"application": "StatDesk", "version": VERSION}
+        if origin:
+            path.check_owner()
+        return {"application":"StatDesk","version":VERSION,"training":bool(app.state.training)}
 
     @app.get("/api/state")
     def state(request: Request, db: DB):
-        user = store.get_user(db, request.cookies.get(COOKIE))
+        user = store.get_user(db,request.cookies.get(app.state.cookie))
+        flags={"version":VERSION,"team":app.state.team_mode,"training":app.state.training}
         if not user:
-            return {"user": None, "version": VERSION}
-        projects = db.execute("""SELECT id,code,title,demo FROM projects WHERE demo=1 OR ?='admin'
-                                 OR id IN (SELECT pid FROM members WHERE uid=?) ORDER BY id DESC""", (user["role"], user["id"]))
-        return {"user": user, "version": VERSION, "projects": [dict(p) for p in projects],
-                "sas":sas.status(), "outputs":OUTPUTS,
+            return {"user":None,**flags}
+        if must_change(db,user):
+            return {"user":user,"change_password":True,"projects":[],**flags}
+        projects = db.execute("""SELECT id,code,title,demo FROM projects WHERE (demo=1 AND ?=1) OR
+                                 (demo=0 AND (?='admin' OR id IN (SELECT pid FROM members WHERE uid=?))) ORDER BY id DESC""",
+                              (int(not origin and not app.state.training and user["role"] not in PARTNERS),user["role"],user["id"]))
+        return {"user": user, **flags, "projects": [dict(p) for p in projects],
+                "sas":sas.status() if user["role"] not in PARTNERS else {}, "outputs":OUTPUTS,"roles":LABELS,
                 "bundled": MODEL if runtime and runtime.available else None,
-                "tools": TOOLS, "sections": SAP_FIELDS, "cases": CASES, "lan": bool(os.getenv("STATDESK_LAN_URL"))}
+                "managed":app.state.managed.model if app.state.managed else None,
+                "tools": TOOLS, "request_limits":REQUEST_LIMITS, "sections": SAP_FIELDS, "cases": {} if origin else CASES,
+                "lan":os.getenv("STATDESK_LAN_URL","").startswith("https://") if origin else bool(os.getenv("STATDESK_LAN_URL"))}
 
     @app.post("/api/setup")
     def setup(credentials: Login, db: DB, response: Response):
-        db.execute("BEGIN IMMEDIATE")
+        if origin:
+            raise DeskError("共享服务不开放管理员注册。",403)
+        store.begin(db)
         if store.configured(db):
             raise DeskError("管理员已经创建，请使用账户登录。", 409)
         uid = new_user(db, credentials, "admin")
@@ -233,19 +234,27 @@ def create_app(path, runtime=None):
     @app.post("/api/login")
     def login(credentials: Login, response: Response, db: DB):
         t = time.monotonic()
-        if len(failures) == failures.maxlen and t-failures[0] < 60:
+        name=credentials.name.lower()
+        attempts=failures.get(name)
+        if attempts and len(attempts)==attempts.maxlen and t-attempts[0]<60:
             raise DeskError("短时间内失败次数过多，请一分钟后再试。", 429)
-        row = db.execute("SELECT * FROM users WHERE name=? AND enabled=1", (credentials.name,)).fetchone()
+        row = db.execute("SELECT * FROM users WHERE lower(name)=lower(?) AND enabled=1", (credentials.name,)).fetchone()
         if not store.correct_password(row, credentials.password.get_secret_value()):
-            failures.append(t)
+            if len(failures)>2048:
+                failures.pop(next(iter(failures)))
+            failures.setdefault(name,deque(maxlen=8)).append(t)
             raise DeskError("账户名或口令不正确，或账户已停用。", 401)
-        failures.clear()
-        return authenticate(db, response, row["id"])
+        failures.pop(name,None)
+        store.begin(db)
+        if not db.execute("SELECT id FROM users WHERE id=? AND password=? AND enabled=1",
+                          (row["id"],row["password"])).fetchone():
+            raise DeskError("账户已变更，请重新登录。",401)
+        return authenticate(db,response,row["id"],secure=bool(origin),cookie=app.state.cookie)
 
     @app.post("/api/logout")
     def logout(request: Request, response: Response, db: DB, user: User):
-        db.execute("DELETE FROM sessions WHERE hash=?", (sha(request.cookies.get(COOKIE, "").encode()),))
-        response.delete_cookie(COOKIE)
+        db.execute("DELETE FROM sessions WHERE hash=?", (sha(request.cookies.get(app.state.cookie, "").encode()),))
+        response.delete_cookie(app.state.cookie,secure=bool(origin),httponly=True,samesite="strict")
         store.audit(db, None, user["id"], "退出登录")
         return {"ok": True}
 
@@ -258,28 +267,60 @@ def create_app(path, runtime=None):
     def add_account(account: Account, db: DB, user: User):
         require(user, "admin")
         uid = new_user(db, account, account.role)
+        if origin:
+            db.execute("INSERT INTO temporary_passwords(uid) VALUES(?)",(uid,))
         store.audit(db, None, user["id"], "创建成员", f"{account.name} · {account.role}")
         return {"id": uid}
+
+    @app.post("/api/password")
+    def password(body: NewPassword,db: DB,user: User,response: Response):
+        require(user,*STAFF,*PARTNERS)
+        store.begin(db)
+        row=db.execute("SELECT password FROM users WHERE id=? AND enabled=1",(user["id"],)).fetchone()
+        if not store.correct_password(row,body.current.get_secret_value()):
+            raise DeskError("原口令不正确。",403)
+        if body.current==body.password:
+            raise DeskError("请使用新的口令。",422)
+        rotate(db,user["id"],body.password,False)
+        store.audit(db,None,user["id"],"修改口令，撤销旧会话")
+        return authenticate(db,response,user["id"],secure=bool(origin),cookie=app.state.cookie)
+
+    @app.post("/api/accounts/{uid}/reset")
+    def reset(uid: int,body: NewSecret,db: DB,user: User):
+        require(user,"admin")
+        store.begin(db)
+        if not db.execute("SELECT id FROM users WHERE id=? AND role NOT IN ('demo','admin')",(uid,)).fetchone():
+            raise DeskError("请选择普通账户。")
+        rotate(db,uid,body.password,True)
+        jobs.revoke(db,user,uid)
+        store.audit(db,None,user["id"],"重置临时口令，撤销旧会话",f"#{uid}")
+        return {"ok":True}
 
     @app.post("/api/accounts/{uid}/enabled")
     def enable_account(uid: int, enabled: bool, db: DB, user: User):
         require(user, "admin")
-        if not db.execute("UPDATE users SET enabled=? WHERE id=? AND role IN ('analyst','reviewer')",
-                          (enabled,uid)).rowcount:
+        store.begin(db)
+        if not db.execute("UPDATE users SET enabled=? WHERE id=? AND role NOT IN ('admin','demo')",
+                          (int(enabled),uid)).rowcount:
             raise DeskError("请选择普通成员。")
         db.execute("DELETE FROM sessions WHERE uid=?", (uid,))
+        if not enabled:
+            jobs.revoke(db,user,uid)
+        for row in db.execute("SELECT pid FROM members WHERE uid=?",(uid,)).fetchall():
+            event(db,row["pid"],user,"member",uid,"启用成员" if enabled else "停用成员",f"#{uid}")
         store.audit(db, None, user["id"], "启用成员" if enabled else "停用成员", f"#{uid}")
         return {"ok": True}
 
     @app.post("/api/projects")
     def create_project(body: Project, db: DB, user: User):
-        require(user, "admin", "analyst")
+        require(user, "admin", "analyst", "lead")
         if not body.title.strip():
             raise DeskError("请填写项目名称。")
-        try:
-            pid = db.execute("INSERT INTO projects(code,title) VALUES(?,?)", (body.code.upper(), body.title.strip())).lastrowid
-        except sqlite3.IntegrityError:
-            raise DeskError("项目编号重复。", 409) from None
+        row = db.execute("INSERT INTO projects(code,title) VALUES(?,?) ON CONFLICT DO NOTHING RETURNING id",
+                         (body.code.upper(), body.title.strip())).fetchone()
+        if not row:
+            raise DeskError("项目编号重复。", 409)
+        pid = row["id"]
         db.execute("INSERT INTO members VALUES(?,?)", (pid, user["id"]))
         store.audit(db, pid, user["id"], "创建项目", body.code.upper())
         return {"id": pid}
@@ -287,51 +328,49 @@ def create_app(path, runtime=None):
     @app.post("/api/projects/{pid}/members")
     def membership(study: Study, change: Membership, db: DB, user: User):
         require(user, "admin")
-        row = db.execute("SELECT * FROM users WHERE id=? AND role IN ('analyst','reviewer')", (change.uid,)).fetchone()
+        lock_project(db,study["id"],user)
+        row = db.execute("SELECT * FROM users WHERE id=? AND role NOT IN ('admin','demo')", (change.uid,)).fetchone()
         if not row or study["demo"]:
             raise DeskError("仅可为正式项目分配普通成员。")
         if change.grant:
-            db.execute("INSERT OR IGNORE INTO members VALUES(?,?)", (study["id"], change.uid))
+            db.execute("INSERT INTO members VALUES(?,?) ON CONFLICT DO NOTHING", (study["id"], change.uid))
         else:
             db.execute("DELETE FROM members WHERE pid=? AND uid=?", (study["id"], change.uid))
-        store.audit(db, study["id"], user["id"], "授予项目权限" if change.grant else "移除项目权限", row["name"])
+            jobs.revoke(db,user,change.uid,study["id"])
+        event(db,study["id"],user,"member",change.uid,"授予项目权限" if change.grant else "移除项目权限",row["name"])
         return {"ok": True}
 
     @app.get("/api/projects/{pid}")
-    def overview(study: Study, db: DB, user: User):
+    def overview(study: Scope, db: DB, user: User):
         pid = study["id"]
+        if user["role"] in PARTNERS:
+            return {"project":study,"files":[],"runs":[],"members":[]}
         files = [dict(row) for row in db.execute("""SELECT id,kind,name,sha,created,info FROM files
                                                     WHERE pid=? ORDER BY id""", (pid,))]
         for file in files:
             file["info"] = json.loads(file["info"])
-        records = db.execute("""SELECT r.id, r.uid, r.title, r.tool, r.state, r.created, r.parent, r.digest, u.name author
-                                FROM runs r JOIN users u ON r.uid=u.id WHERE r.pid=? ORDER BY r.id DESC""", (pid,))
-        members = [row[0] for row in db.execute("SELECT uid FROM members WHERE pid=?", (pid,))] if user["role"]=="admin" else []
+        records = db.execute("""SELECT r.id, r.uid, r.title, r.tool, r.state, r.created, r.parent, r.digest, u.name author,
+                                       j.tid task_id, (j.tid IS NOT NULL AND (t.rid IS NULL OR t.rid<>r.id)) historical
+                                FROM runs r JOIN users u ON r.uid=u.id LEFT JOIN jobs j ON j.rid=r.id
+                                LEFT JOIN tasks t ON t.id=j.tid WHERE r.pid=? ORDER BY r.id DESC""", (pid,))
+        members = [row["uid"] for row in db.execute("SELECT uid FROM members WHERE pid=?", (pid,))] if user["role"]=="admin" else []
         return {"project": study, "files": files, "runs": [dict(row) for row in records], "members": members}
 
 
     @app.post("/api/projects/{pid}/files", status_code=201)
     def upload(name: str, kind: Literal["doc", "table"], study: Study, user: User, db: DB,
                body: Annotated[bytes, Body(media_type="application/octet-stream")]):
-        require(user, "admin", "analyst")
+        require(user, "admin", "lead", "analyst")
         if study["demo"]:
             raise DeskError("演示项目仅使用内置数据，请创建新项目再导入。")
         if not re.fullmatch(r"[^\\/\x00-\x1f]{1,160}", name):
             raise DeskError("请检查文件名。")
-        content = read_table(name, body) if kind == "table" else read_document(name, body)
-        digest = sha(body)
-        archive = None
         if kind == "table":
-            if db.execute("SELECT 1 FROM files WHERE pid=? AND kind='table' AND sha=?", (study["id"],digest)).fetchone():
-                raise DeskError("该文件已在此项目中，内容一致，无需重复导入。",409)
-            with sas_job(db,study["id"],user):
-                dictionaries,meta,archive = profiles([content],audit={
-                    "application":VERSION,"code":study["code"],"name":name,"sha":digest,"author":user["name"],
-                    "procedure":"SQL","generated":store.now()})
-            info = {**dictionaries[0],"sas":meta}
+            fid=import_table(db,study,user,name,body)
         else:
-            info = {"chunks":len(content)}
-        fid = store.add_file(db, study["id"], user["id"], kind, name, digest, content, info, archive)
+            content=read_document(name,body)
+            lock_project(db,study["id"],user)
+            fid=store.add_file(db,study["id"],user["id"],kind,name,sha(body),content,{"chunks":len(content)})
         return {"id": fid}
 
     @app.get("/api/projects/{pid}/files/{fid}/sas")
@@ -358,8 +397,12 @@ def create_app(path, runtime=None):
 
     @app.post("/api/models")
     def models(engine: Engine, user: User):
+        require(user,*STAFF,"demo")
+        if engine.provider=="managed":
+            return {"models":[engine_access(engine,user,app.state).model]}
+        engine=engine_access(engine,user,app.state)
         if engine.provider == "intranet":
-            require(user, "admin", "analyst", "reviewer")
+            require(user,*STAFF)
         return {"models": model_names(local_target(engine, runtime))}
 
     @app.post("/api/projects/{pid}/test-deepseek")
@@ -374,8 +417,11 @@ def create_app(path, runtime=None):
     @app.post("/api/projects/{pid}/ask")
     def ask(study: Study, question: Question, user: User, db: DB):
         pid = study["id"]
+        if app.state.training and question.engine.provider not in ("bundled","offline"):
+            raise DeskError("演练仅开放内置本机模型和离线规则。",403)
+        question.engine=engine_access(question.engine,user,app.state)
         if question.engine.provider == "intranet":
-            require(user, "admin", "analyst", "reviewer")
+            require(user,*STAFF)
         columns = []
         if question.dataset_id:
             file = store.get_file(db, pid, question.dataset_id, "table")
@@ -388,25 +434,27 @@ def create_app(path, runtime=None):
             result = {"model":"本地资料检索","tool":"answer","fields":{},"sources":sources,
                       "answer":"找到以下项目原文，请展开核对文件版本和上下文。" if sources else "未找到原文，请核对资料版本或缩短关键词。"}
         else:
+            db.commit()
             result = answer(question, columns, sources, runtime)
+            lock_project(db,pid,user)
         store.audit(db, pid, user["id"], "助手提议", f"{question.engine.provider} · {result['tool']} · {len(result['sources'])} 个片段")
         return result
 
     @app.post("/api/projects/{pid}/runs", status_code=201)
     def execute(study: Study, plan: Plan, db: DB, user: User, parent: int | None = None):
-        require(user, "admin", "analyst", "demo")
+        require(user, "admin", "analyst", "lead", "demo")
         pid = study["id"]
         if parent is not None:
             store.get_run(db, pid, parent)
         data, inputs = store.inputs_for(db, pid, plan)
         with sas_job(db,pid,user):
-            result,archive = analyse(plan,data,inputs,study,user["name"])
+            result,archive = analyse(plan,data,inputs,study,user["name"],training=bool(app.state.training))
         rid = store.save_run(db,pid,user["id"],plan,inputs,result,parent,archive)
         return store.get_run(db, pid, rid)
 
     @app.post("/api/projects/{pid}/runs/{rid}/reproduce", status_code=201)
     def reproduce(study: Study, rid: int, db: DB, user: User):
-        require(user,"admin","analyst","reviewer","demo")
+        require(user,*STAFF,"demo")
         pid = study["id"]
         original = store.get_run(db,pid,rid)
         plan = Plan(**original["plan"])
@@ -415,22 +463,27 @@ def create_app(path, runtime=None):
             raise DeskError("数据快照或程序版本已变动，原记录无法按原条件复算。",409)
         reference = original["digest"],store.get_archive(db,pid,rid)
         with sas_job(db,pid,user):
-            result,archive = analyse(plan,data,inputs,study,user["name"],reference=reference)
+            result,archive = analyse(plan,data,inputs,study,user["name"],reference=reference,training=bool(app.state.training))
         new_id = store.save_run(db,pid,user["id"],plan,inputs,result,rid,archive)
         store.audit(db,pid,user["id"],"SAS 复算一致",f"#{rid} → #{new_id} · PROC COMPARE")
         return store.get_run(db,pid,new_id)
 
     @app.get("/api/projects/{pid}/runs/{rid}")
     def view_run(study: Study, rid: int, db: DB):
-        return store.get_run(db, study["id"], rid)
+        item=store.get_run(db,study["id"],rid)
+        if control:=jobs.control(db,study["id"],rid):
+            item["control"]=control
+        return item
 
     @app.post("/api/projects/{pid}/runs/{rid}/review")
     def review(study: Study, rid: int, body: Review, db: DB, user: User):
         pid = study["id"]
-        db.execute("BEGIN IMMEDIATE")
+        lock_project(db,pid,user)
+        if jobs.control(db,pid,rid):
+            raise DeskError("请从交付任务提交或独立复核受控输出。",409)
         item = store.get_run(db, pid, rid)
         if body.action == "submit":
-            if item["uid"] != user["id"] or user["role"] not in {"admin", "analyst"}:
+            if item["uid"] != user["id"] or user["role"] not in {"admin", "lead", "analyst"}:
                 raise DeskError("仅正式账户可提交自己的分析。", 403)
             if item["state"] != "draft":
                 raise DeskError("只可提交草稿。", 409)
@@ -460,6 +513,10 @@ def create_app(path, runtime=None):
     def export(study: Study, rid: int, kind: Literal["xlsx","docx","rtf","json","zip","sas","log","html","png"], db: DB, user: User):
         from .exports import export_record
         item = store.get_run(db, study["id"], rid)
+        if not study["demo"] and kind in ("docx","xlsx","rtf") and user["role"] not in LEADS and item["uid"]!=user["id"]:
+            controlled=jobs.control(db,study["id"],rid)
+            if item["state"]=="draft" or (controlled and (not controlled["current"] or controlled["reviewer"]!=user["id"])):
+                raise DeskError("草稿或历史版本仅开放给主程与负责人。受控交付请从交付中心下载。",403)
         archive = store.get_archive(db,study["id"],rid)
         if kind=="png":
             if not item["result"].get("figure"):
@@ -480,14 +537,14 @@ def create_app(path, runtime=None):
                 with zipfile.ZipFile(io.BytesIO(archive)) as files:
                     png=files.read("figure.png")
             content,mime = export_record(item,kind,png)
-        filename = f"StatDesk_{study['code']}_{item['result']['sas']['output_id']}_{rid}.{kind}"
+        filename = f"StatDesk_INTERNAL_{study['code']}_{item['result']['sas']['output_id']}_{rid}.{kind}"
         store.audit(db, study["id"], user["id"], "导出结果", f"#{rid} · {kind} · {item['state']}")
         return attachment(content,mime,filename)
 
     @app.post("/api/projects/{pid}/runs/{rid}/replay-package")
     def replay_package(study: Study, rid: int, body: ReplayExport, db: DB, user: User):
         from .replay import package
-        require(user,"admin","analyst","demo")
+        require(user,"admin","lead","analyst","demo")
         item = store.get_run(db,study["id"],rid)
         content = package(db,item)
         store.audit(db,study["id"],user["id"],"导出含输入数据的复算包",f"#{rid} · {sha(content)}")
@@ -510,10 +567,15 @@ def create_app(path, runtime=None):
 
     @app.post("/api/sas/desktop")
     def desktop(user: User):
+        require(user,*STAFF,"demo")
+        if isinstance(path,store.Postgres):
+            raise DeskError("中心部署禁用桌面会话。",403)
         return sas.bridge_action()
 
     @app.post("/api/projects/{pid}/runs/{rid}/open-sas")
     def view_program(study: Study, rid: int, db: DB, user: User):
+        if isinstance(path,store.Postgres):
+            raise DeskError("中心部署禁用桌面会话。",403)
         item = store.get_run(db,study["id"],rid)
         archive = store.get_archive(db,study["id"],rid)
         folder = Path(path).parent/"programs"/str(study["id"])
@@ -534,7 +596,10 @@ def create_app(path, runtime=None):
 
     @app.post("/api/shutdown")
     def shutdown(user: User, db: DB):
-        require(user, "demo", "admin")
+        if origin:
+            raise DeskError("共享服务请由服务器管理员维护。",403)
+        if not app.state.training:
+            require(user, "demo", "admin")
         if not hasattr(app.state, "shutdown"):
             raise DeskError("请通过服务启动窗口退出。")
         store.audit(db, None, user["id"], "关闭本机服务")

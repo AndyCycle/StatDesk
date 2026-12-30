@@ -4,15 +4,24 @@ import {shell,desk,dataPage,docsPage,sources,dictionary,heading,nav,historyPage,
 import {toolsMenu,planDialog} from './analysis.js';
 import {resultView} from './results.js';
 import {connection,evidence,reproduce} from './sas.js';
-import {members,loginPage,setup,account,projectDialog,addUser,settings,cloudTest,help} from './settings.js';
+import {members,loginPage,setup,account,projectDialog,addUser,settings,cloudTest,help,persona,passwordForm,emptyWorkspace} from './settings.js';
+import {is,staff} from './ui.js';
+import {workPages,wireFilters} from './board.js';
+import {workActions} from './flows.js';
 
 let currentRun, revision=0, auditPage=[], narrow=false;
 const key=()=>`statdesk.project.${s.state.user.id}`;
 async function start(projectId=null){
   s.state=await api('/state');
+  if(!s.state.user&&s.state.training){
+    await api('/training/switch',{role:'lead'});s.state=await api('/state');
+  }
   if(!s.state.user){loginPage();return;}
+  if(!s.state.projects.length){emptyWorkspace();return;}
+  if(s.state.team||s.state.training)s.state.sas.bridge=false;
   const saved=localStorage.getItem('statdesk.engine.'+s.state.user.id);
-  s.engine=saved?JSON.parse(saved):s.state.bundled?{provider:'bundled',model:s.state.bundled}:{provider:'offline'};
+  s.engine=saved?JSON.parse(saved):s.state.managed?{provider:'managed'}:s.state.bundled?{provider:'bundled',model:s.state.bundled}:{provider:'offline'};
+  if((s.state.training||!staff())&&!['offline','bundled','managed'].includes(s.engine.provider)||s.state.team&&['ollama','openai'].includes(s.engine.provider)||(!s.state.managed&&s.engine.provider==='managed'))s.engine={provider:'offline'};
   if((!s.state.bundled&&s.engine.provider==='bundled')||(!s.state.lan&&s.engine.provider==='intranet'))s.engine={provider:'offline'};
   const pid=projectId??Number(localStorage.getItem(key()));
   const study=s.state.projects.find(p=>p.id===pid)||s.state.projects[0];
@@ -22,16 +31,25 @@ function clearTalk(){
   s.chat=[];s.pending=false;s.input='';s.includeDocs=false;
 }
 async function switchProject(pid){
-  clearTalk();currentRun=null;
+  clearTalk();currentRun=null;s.work=null;s.brief=null;s.inbox=[];
   s.project=s.state.projects.find(p=>p.id===pid);
+  if(!s.project)return start(pid);
   s.active=null;
   localStorage.setItem(key(),String(pid));
-  await refresh('desk');
+  await refresh(s.project.demo?'desk':'board');
 }
-async function refresh(page=s.page){
-  const pid=s.project.id;
-  const state=await api(path(''));
-  if(s.project.id!==pid)return;
+let fetchVersion=0;
+const editing=()=>dialog.open||$('#briefText')?.value||$('#workSearch')?.value||$('[name=workState]')?.value||$('[name=workBatch]')?.value||$('.projectPick[open]');
+async function refresh(page=s.page,background=false){
+  const pid=s.project.id,load=++fetchVersion,teamPage=page in workPages||page==='result';
+  const queue=[api(path(''))];
+  if(!s.project.demo&&teamPage){
+    queue.push(api(path('/work')),api('/inbox'));
+    if(is('pm')||staff())queue.push(api(path('/brief')));
+  }
+  const [state,work,inbox,brief]=await Promise.all(queue);
+  if(s.project.id!==pid||fetchVersion!==load||(background&&(s.page!==page||editing())))return;
+  if(work){s.work=work;s.inbox=inbox.items;s.inboxRevision=inbox.revision;s.brief=brief;}
   s.tables=state.files.filter(f=>f.kind==='table');s.docs=state.files.filter(f=>f.kind==='doc');
   s.runs=state.runs;s.members=state.members;
   if(!activeData(s.active)) s.active=s.tables[0]?.id??null;
@@ -47,10 +65,12 @@ async function render(page=s.page,top=true){
   }
   if(frame!==revision)return;
   s.page=page;
+  if(page in workPages)view=workPages[page]();
   if(!view)view={desk, data:dataPage,docs:docsPage,records:()=>historyPage(),review:()=>historyPage(true),result:()=>resultView(currentRun)}[page]();
   $('#root').innerHTML=shell();
   $('#layout').classList.toggle('compact',narrow);
   $('main').innerHTML=view;
+  if(page in workPages)wireFilters();
   if(top)window.scrollTo(0,0);
   if(page==='desk'){
     $('#ask').onsubmit=e=>{e.preventDefault();ask($('#prompt').value);};
@@ -76,7 +96,7 @@ async function render(page=s.page,top=true){
   if(['records','review'].includes(page)){
     const apply=()=>{
       const str=$('#filterText').value.trim().toLowerCase(), state=$('[name=status]').value;
-      $('#list').innerHTML=recordList(s.runs.filter(r=>(!state||r.state===state)&&
+      $('#list').innerHTML=recordList(s.runs.filter(r=>(!state||(r.historical?'historical':r.state)===state)&&
         [r.title,s.state.tools[r.tool],'#'+r.id].some(v=>v.toLowerCase().includes(str))));
     };
     $('#filterText').oninput=apply;$('[name=status]').onchange=apply;
@@ -96,9 +116,11 @@ async function ask(raw){
   try{
     const result=await api(url,payload);
     if(s.chat!==chat)return;
-    const source=result.tool==='mmrm'&&s.project.demo?s.tables.find(f=>f.name==='ADVS.csv'):activeData(subject);
-    chat.push({role:'assistant',text:result.answer,tool:result.tool,model:result.model,
-      table:['sap','size'].includes(result.tool)?'':source?.name,plan:{dataset_id:source?.id,...result.fields},sources:result.sources});
+    const calls=(result.choices||(result.tool==='answer'?[]:[result.tool])).map(tool=>{
+      const source=tool==='mmrm'&&s.project.demo?s.tables.find(f=>f.name==='ADVS.csv'):activeData(subject);
+      return {tool,table:['sap','size'].includes(tool)?'':source?.name,plan:{dataset_id:source?.id,...result.fields}};
+    });
+    chat.push({role:'assistant',text:result.answer,calls,model:result.model,sources:result.sources});
   }catch(e){
     chat.push({role:'assistant',text:e.message,model:'连接提示',error:true});
   }finally{
@@ -110,7 +132,8 @@ async function ask(raw){
 }
 
 function auditView(){
-  return `<div class="page">${heading('操作日志','按时间倒序展示当前项目的操作。管理员同时可见工作区账户事件。',btn('audit','刷新','refresh'))}
+  const tools=btn('audit','刷新','refresh')+(is('lead','admin')?btn('checkTrace','核验并导出索引','shield'):'');
+  return `<div class="page">${heading('操作日志','按时间倒序展示当前项目的操作。管理员同时可见工作区账户事件。','<div class="rowBtns">'+tools+'</div>')}
   <div class="card scroll"><table><thead><tr><th>序号</th><th>时间</th><th>操作人</th><th>操作</th><th>说明</th></tr></thead><tbody>
   ${auditPage.map(v=>`<tr><td>${v.id}</td><td>${date(v.created)}</td><td>${esc(v.name)}</td><td>${esc(v.action)}</td><td class="auditInfo">${esc(v.detail||'—')}
   ${v.action==='SAS 阻断'?btn('failed','查看日志','history','text',`data-job="${esc(v.detail.slice(0,16))}"`):''}</td></tr>`).join('')}</tbody></table></div>
@@ -138,7 +161,7 @@ function importFile(kind){
       const response=await api(path('/files?kind='+kind+'&name='+encodeURIComponent(file.name)),file,true);
       dialog.close();clearTalk();
       if(table)s.active=response.id;
-      await refresh(table?'data':'docs');toast('文件已保存在本机工作区。');
+      await refresh(table?'data':'docs');toast('文件已保存在当前项目。');
     });
   if(table)form.dataset.loading='SAS 正在生成字典…';
   form.elements.file.onchange=e=>$('#fileName',form).textContent=e.target.files[0]?.name||'选择本地文件';
@@ -170,6 +193,19 @@ function reviewDialog(submit){
 }
 
 const actions={
+  ...workActions({refresh,switchProject}),
+  sync:()=>refresh(),
+  checkTrace:()=>modal('核验并导出内部追溯索引',s.project.code,
+    note('将核验分析存档、快照、独立复核关联和交付包。索引含项目人员、核对往来、审核意见及处理过程，限授权内部质量核查使用。','warn'),
+    '开始核验',async()=>{
+      const report=await api(path('/trace'));
+      const a=document.createElement('a');
+      a.href=URL.createObjectURL(report);a.download=s.project.code+'_INTERNAL_trace.zip';a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      dialog.close();await refresh();toast('索引已核验并生成');
+    }),
+  reload:()=>location.reload(),persona,password:()=>passwordForm(),resetPassword:({id})=>passwordForm(id),
+  switchPersona:async({role})=>{await api('/training/switch',{role});location.reload();},
   close:()=>dialog.close(),
   menu:()=>{
     if(innerWidth<=850)$('#layout').classList.toggle('showMenu');
@@ -177,9 +213,9 @@ const actions={
   },
   project:({id})=>switchProject(+id),
   tools:toolsMenu,tool:({tool})=>planDialog(tool,openResult),
-  suggest:({id})=>{const m=s.chat[id];planDialog(m.tool,openResult,m.plan);},
+  suggest:({id,index})=>{const call=s.chat[id].calls[index];planDialog(call.tool,openResult,call.plan);},
   dataQC:({id})=>planDialog('qc',openResult,{dataset_id:+id}),
-  record:async({id})=>openResult(await api(path('/runs/'+id))),
+  record:async({id})=>{const result=await api(path('/runs/'+id));dialog.close();await openResult(result);},
   rerun:()=>planDialog(currentRun.tool,openResult,currentRun.plan,currentRun.id),
   sas:connection,program:()=>evidence(currentRun,'sas'),log:()=>evidence(currentRun,'log'),
   failed:({job})=>evidence(null,'log',job),reproduce:()=>reproduce(currentRun,openResult),
@@ -221,7 +257,7 @@ document.addEventListener('click',e=>{
   $$('details.projectPick[open]').forEach(d=>{if(!d.contains(e.target))d.open=false;});
   const el=e.target.closest('[data-do]');if(!el)return;
   const id=el.dataset.do;
-  const action=actions[id]|| (nav[id]?()=>refresh(id):null);
+  const action=actions[id]|| (nav[id]?()=>{dialog.close();return refresh(id);}:null);
   if(!action)return;
   e.preventDefault();
   if(el.closest('aside')&&innerWidth<=850)$('#layout').classList.remove('showMenu');
@@ -234,4 +270,32 @@ document.addEventListener('keydown',event=>{
   if(event.key==='Escape')$('#layout')?.classList.remove('showMenu');
 });
 
-start().catch(e=>{ $('#root').innerHTML=`<div class="splash">${esc(e.message)}</div>`; });
+async function synchronize(){
+  if(document.hidden||!s.project||s.project.demo||!s.work)return;
+  const pid=s.project.id;
+  try{
+    const latest=await api(path('/work/version'));
+    if(latest.uid!==s.state.user.id){location.reload();return;}
+    if(s.project.id!==pid||!(s.page in workPages))return;
+    const sync=$('#sync');
+    if(latest.revision===s.work.revision&&latest.inbox===s.inboxRevision&&(!s.brief||s.brief.revision===latest.revision)){
+      if(sync)sync.textContent='已同步 · v'+latest.revision;
+      return;
+    }
+    if(editing()){
+      if(sync)sync.textContent='有新版本 · v'+latest.revision;
+      return;
+    }
+    const y=scrollY,page=s.page;
+    await refresh(page,true);
+    if(s.page===page&&!editing())window.scrollTo(0,y);
+  }catch(e){
+    if(e.status===403&&s.project?.id===pid){location.reload();return;}
+    if($('#sync'))$('#sync').textContent='同步中断，请刷新';
+  }
+}
+async function watch(){
+  await synchronize();
+  setTimeout(watch,s.page==='jobs'?3000:12000);
+}
+start().then(()=>setTimeout(watch,6000)).catch(e=>{ $('#root').innerHTML=`<div class="splash">${esc(e.message)}</div>`; });

@@ -1,4 +1,4 @@
-import {s,$,api,modal,dialog,busy,showError,toast,btn,empty,field,input,select,note,path,options} from './ui.js';
+import {s,$,api,modal,dialog,busy,showError,toast,btn,empty,field,input,select,note,path,options,analyst} from './ui.js';
 import {icon,esc,roleName} from './visuals.js';
 import {heading,logo} from './views.js';
 
@@ -11,7 +11,7 @@ function credentials(fd){
 }
 export function loginPage(){
   $('#root').innerHTML=`<div class="loginWrap"><form id="login" class="card login">${logo}
-  <h1>登录工作区</h1><p>请使用本机工作区账户访问项目。</p>${loginFields(false)}
+  <h1>登录工作区</h1><p>请使用${s.state.team?'机构团队':'本机工作区'}账户访问项目。</p>${loginFields(false)}
   <div class="formError" hidden></div><button class="btn primary" type="submit">登录</button>
   <small>${icon('lock',14)} 会话有效期为 8 小时</small></form></div>`;
   $('#login').onsubmit=async e=>{
@@ -32,7 +32,39 @@ export function setup(after){
 export function account(){
   const u=s.state.user;
   modal('工作区账户',u.name+' · '+roleName[u.role],
-    `<div class="rows">${btn('logout','退出登录','logout','outline') }${u.role==='admin'?btn('stop','退出程序','cross','outline'):''}</div>`);
+    `<div class="rows">${s.state.training?btn('persona','切换角色','users'):
+        btn('password','修改口令','lock')+btn('logout','退出登录','logout')}
+      ${s.state.training||u.role==='admin'&&!s.state.team?btn('stop','退出程序','cross','outline'):''}</div>`);
+}
+export function persona(){
+  modal('切换演练角色','独立演练库 · 关闭程序后数据清空。请勿录入真实数据。',`<div class="personaGrid">
+    ${Object.entries(s.state.training).map(([id,name])=>btn('switchPersona',name,id==='pm'?'project':'user',
+        id===s.state.user.role?'primary':'outline',`data-role="${id}"`)).join('')}</div>`);
+}
+export function passwordForm(uid){
+  const secret=(name,autocomplete='new-password')=>input(name,'','至少 10 个字符',
+    `type="password" minlength="10" maxlength="128" autocomplete="${autocomplete}" required`);
+  const form=modal(uid?'重置临时口令':'修改个人口令',uid?'账户 #'+uid:s.state.user.name,
+    `<div class="formGrid">${uid?'':field('当前口令',secret('current','current-password'),true)}
+    ${field('新口令',secret('password'),true)}${field('再次输入',secret('repeat'),true)}</div>`+
+    note(uid?'撤销旧会话并要求成员重新设置个人口令。':'成功后其他会话将退出。'),'保存',async fd=>{
+      if(fd.get('password')!==fd.get('repeat'))throw new Error('两次口令不一致。');
+      const password=fd.get('password');
+      if(uid){
+        await api('/accounts/'+uid+'/reset',{password});dialog.close();toast('已重置口令并撤销会话');
+      }else{
+        await api('/password',{password,current:fd.get('current')});location.reload();
+      }
+    });
+  return form;
+}
+export function emptyWorkspace(){
+  const change=s.state.change_password;
+  $('#root').innerHTML=`<div class="loginWrap"><div class="card login">${logo}<h1>${change?'设置个人口令':'尚无可访问项目'}</h1>
+    <p>${change?'修改临时口令后可进入项目。':analyst()?'创建项目，邀请成员并登记交付批次。':'请联系管理员授予项目访问权限。'}</p>
+    ${change?btn('password','修改口令','lock','primary'):analyst()?btn('newProject','新建项目','plus','primary'):btn('reload','刷新项目','refresh','primary')}
+    ${btn('logout','退出登录','logout','text')}</div></div>`;
+  if(change)passwordForm();
 }
 export function projectDialog(after){
   modal('新建项目','项目中的数据、资料、分析和复核记录单独保存。',
@@ -46,25 +78,27 @@ export function projectDialog(after){
 
 export async function members(){
   const list=await api('/accounts');
-  return `<div class="page">${heading('成员管理','账户用于本机工作区。项目授权只影响当前选中的项目。',btn('newUser','添加成员','plus','primary'))}
-    ${s.project.demo?note('演示项目对所有账户开放。请选择其他项目设置成员访问权限。'):note('项目 '+s.project.code+' 的统计分析员可导入与运行，独立复核员可查看数据、复核和导出结果。')}
+  return `<div class="page">${heading('成员管理','账户属于当前工作区。项目授权只影响当前选中的项目。',btn('newUser','添加成员','plus','primary'))}
+    ${s.project.demo?note('演示项目仅向本机统计团队和管理员开放。请选择其他项目设置成员访问权限。'):note('项目 '+s.project.code+' 的统计成员可以查看项目资料和分析记录。受控任务由指定主程运行、指定复核员独立复核。协作部门按岗位和交接对象访问。')}
     <div class="card scroll"><table><thead><tr><th>账户</th><th>角色</th><th>状态</th><th>项目权限</th><th>账户操作</th></tr></thead><tbody>
     ${list.map(u=>`<tr><td>${esc(u.name)}</td><td>${roleName[u.role]}</td><td>${u.enabled?'启用':'停用'}</td>
-      <td>${u.role==='admin'||s.project.demo?'已有权限':btn('grant',s.members.includes(u.id)?'移除权限':'授予权限','','outline',`data-id="${u.id}"`)}</td>
-      <td>${u.role==='admin'?'—':btn('enabled',u.enabled?'停用账户':'启用账户','','text',`data-id="${u.id}" data-enable="${!u.enabled}"`)}</td></tr>`).join('')}
+      <td>${u.role==='admin'?'已有权限':s.project.demo?(['lead','analyst','reviewer'].includes(u.role)?'已有权限':'不开放'):btn('grant',s.members.includes(u.id)?'移除权限':'授予权限','','outline',`data-id="${u.id}"`)}</td>
+      <td>${u.role==='admin'?'—':btn('enabled',u.enabled?'停用账户':'启用账户','','text',`data-id="${u.id}" data-enable="${!u.enabled}"`)+btn('resetPassword','重置口令','','text',`data-id="${u.id}"`)}</td></tr>`).join('')}
      </tbody></table></div></div>`;
 }
 export function addUser(done){
   modal('添加工作区成员','成员创建后，请在目标项目中授予访问权限。',loginFields(true)+
-    field('岗位角色',select('role',[['analyst','统计分析员'],['reviewer','独立复核员']]),true),
+    field('岗位角色',select('role',['analyst','lead','reviewer','dm','mw','pm','pv'].map(r=>[r,roleName[r]])),true)+
+    (s.state.team?note('成员首次登录需更换临时口令。'):''),
     '添加成员',async fd=>{await api('/accounts',{...credentials(fd),role:fd.get('role')});dialog.close();await done();});
 }
 export function settings(saved){
   const u=s.state.user;
   const providers=[['offline','离线工具 · 关键词检索与 SAS 分析']];
+  if(s.state.managed)providers.push(['managed','服务器本地 · '+s.state.managed]);
   if(s.state.bundled)providers.push(['bundled','随附 Qwen2.5 · 0.5B · 本机 CPU']);
-  providers.push(['ollama','Ollama · 本机'],['openai','OpenAI 兼容 · LM Studio / llama.cpp / vLLM']);
-  if(s.state.lan&&u.role!=='demo')providers.push(['intranet','机构内网 · 管理员配置']);
+  if(!s.state.team&&!s.state.training)providers.push(['ollama','Ollama · 本机'],['openai','OpenAI 兼容 · LM Studio / llama.cpp / vLLM']);
+  if(!s.state.training&&s.state.lan&&u.role!=='demo')providers.push(['intranet','机构内网 · 管理员配置']);
   const cloud=s.project.demo&&['admin','demo'].includes(u.role);
   const form=modal('模型设置','模型提议分析任务，统计计算由本机 SAS 完成。',`<div class="formGrid">${field('助手模式',select('provider',providers,s.engine.provider),true)}
     <div id="connection" class="full"></div></div>
@@ -73,7 +107,7 @@ export function settings(saved){
     ${cloud?`<div class="cloudBox"><div><strong>DeepSeek 模拟联调</strong><small>仅限内置测试题 · 需联网</small></div>${btn('cloud','打开测试','launch','outline')}</div>`:''}`,
     '应用设置',async fd=>{
       let next=getEngine();
-      if(next.provider!=='offline'&&!next.model)throw new Error('请选择模型或手动填写模型 ID。');
+      if(!['offline','managed'].includes(next.provider)&&!next.model)throw new Error('请选择模型或手动填写模型 ID。');
       s.engine=next;
       localStorage.setItem('statdesk.engine.'+s.state.user.id,JSON.stringify(next));
       s.chat=[];s.input='';s.includeDocs=false;
@@ -82,7 +116,7 @@ export function settings(saved){
   const provider=()=>form.elements.provider.value;
   function getEngine(){
     const v=provider();
-    if(v==='offline')return {provider:v};
+    if(v==='offline'||v==='managed')return {provider:v};
     if(v==='bundled')return {provider:v, model:s.state.bundled};
     const data={provider:v,model:form.elements.model.value.trim(),structured:form.elements.structured.checked};
     if(form.elements.port)data.port=Number(form.elements.port.value);
@@ -91,13 +125,15 @@ export function settings(saved){
   function draw(){
     const v=provider(), same=v===s.engine.provider;
     const mode=$('#connection',form);
+    if(v==='managed'){mode.innerHTML=note('使用机构指定的服务器本地模型。模型和端口由服务管理员统一设置。');return;}
     if(v==='offline'){mode.innerHTML=note('无需模型服务。可用关键词选择工具，或检索本项目资料原文。');return;}
     const bundled=v==='bundled';
     mode.innerHTML=`${bundled?note('首次请求时加载约 0.5 GB 的小模型。适合演示工具选择，专业问题请由统计师核实。'):
     `<div class="formGrid">${v!=='intranet'?field('本机端口',input('port',same?s.engine.port:(v==='ollama'?11434:1234),'','required type="number" min="1" max="65535"'),true,v==='ollama'?'http://127.0.0.1:{端口}/api':'http://127.0.0.1:{端口}/v1'):''}
       ${field('模型 ID',input('model',same?s.engine.model:'','点击获取模型列表，或手动填写','list="modelsList" maxlength="160"')+'<datalist id="modelsList"></datalist>',true)}
       <label class="checkline full"><input type="checkbox" name="structured" ${!same||s.engine.structured!==false?'checked':''}>约束 JSON 输出（服务支持 JSON Schema 时启用）</label></div>`}
-      <div class="inline connectBar">${btn('detect',bundled?'加载并检查':'获取模型列表','refresh','outline')}<small id="detected"></small></div>`;
+      <div class="inline connectBar">${s.state.training?'':btn('detect',bundled?'加载并检查':'获取模型列表','refresh','outline')}<small id="detected"></small></div>`;
+    if(s.state.training)return;
     $('[data-do="detect"]',mode).onclick=e=>busy(e.currentTarget,async()=>{
       $('.formError',form).hidden=true;
       const response=await api('/models',getEngine());

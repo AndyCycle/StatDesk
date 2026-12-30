@@ -59,7 +59,8 @@ export const toolInfo = {
   sap: ['doc','起草并核对 SAP 关键章节','green']
 };
 export const tileIcon = name => `<span class="tileIcon ${toolInfo[name][2]}">${icon(toolInfo[name][0],21)}</span>`;
-export const roleName = {demo:'演示空间',admin:'管理员',analyst:'统计分析员',reviewer:'独立复核员'};
+export const roleName = {demo:'演示空间',admin:'管理员',lead:'统计负责人',analyst:'统计分析员',reviewer:'独立复核员',
+  dm:'数据管理',mw:'医学写作',pm:'项目管理',pv:'安全性',stats:'生物统计'};
 export const statusName = {draft:'草稿',pending:'待复核',approved:'已复核',returned:'已退回'};
 export const tag = state => `<span class="status ${state}">${statusName[state]}</span>`;
 export function date(iso) {

@@ -1,0 +1,56 @@
+"""Restore into a separate empty database in the temporary test container only."""
+import os
+import re
+import secrets
+import subprocess
+
+import pytest
+from conftest import require_live_sas
+from test_team import build_team as build_team, prepare_output, run_output, publish_args, post, get
+from https_trial import review_independently
+from statdesk import storage
+from statdesk.delivery import parcel
+from statdesk.data import sha
+
+
+def test_database_restore_keeps_decisions_and_sas_evidence_not_sessions(team,app,tmp_path):
+    require_live_sas()
+    src=app.state.path
+    container=os.getenv("STATDESK_PG_TEST_CONTAINER")
+    if not isinstance(src,storage.Postgres) or not container:
+        pytest.skip("requires the temporary test server")
+    assert re.fullmatch("[0-9a-f]{64}",container) and re.fullmatch("trial_[0-9a-f]{16}",src.schema)
+    t=prepare_output(team,require_numeric=True,separate_signer=True)
+    r=run_output(team,t)
+    review=review_independently(team,t["id"],r,tmp_path)
+    proof=get(team.lead,team.p+f"/tasks/{t['id']}")["numeric"][0]
+    post(team.lead,team.p+f"/batches/{t['bid']}/publish",**publish_args(team,t["bid"]))
+    h=get(team.mw,team.p+"/work")["handoffs"][0]
+    receipt=team.p+f"/handoffs/{h['id']}"
+    ack=post(team.mw,receipt,action="ack",note="模拟签收",rev=1)
+    ref=post(team.mw,receipt+"/uses",rev=ack["rev"],reference="CSR v0.1",section="11.2")
+    name="recovery_"+secrets.token_hex(5)
+    def pg(*args,stdin=None):
+        return subprocess.run(["docker","exec","-i",container,*args],input=stdin,capture_output=True,
+                              check=True,timeout=75).stdout
+    dump=pg("pg_dump","-U","postgres","-Fc","--schema="+src.schema,
+            "--exclude-table-data="+src.schema+".sessions","postgres")
+    pg("createdb","-U","postgres",name)
+    pg("pg_restore","-U","postgres","--exit-on-error","--no-owner","--no-privileges","-d",name,stdin=dump)
+    dest=storage.Postgres(src.dsn.rsplit("/",1)[0]+"/"+name,src.schema)
+    from statdesk.trace import verify_database
+    assert verify_database(src)==verify_database(dest)
+    with storage.connect(dest) as db:
+        assert not db.execute("SELECT 1 FROM sessions").fetchone()
+        rules=db.execute("SELECT require_numeric,separate_signer FROM batches WHERE id=?",(t["bid"],)).fetchone()
+        assert rules["require_numeric"] and rules["separate_signer"]
+        assert storage.get_run(db,team.pid,r["id"])["digest"]==r["digest"]
+        restored=db.execute("SELECT * FROM handoffs WHERE id=?",(h["id"],)).fetchone()
+        assert restored["status"]=="acknowledged" and sha(parcel(db,restored))==h["sha"]
+        assert db.execute("SELECT * FROM citations WHERE id=?",(ref["id"],)).fetchone()==ref
+        assert db.execute("SELECT count(*) AS n FROM work_events").fetchone()["n"]>0
+        qc=db.execute("SELECT * FROM quality WHERE rid=?",(r["id"],)).fetchone()
+        assert qc["qc_sha"]==review["qc_sha"] and qc["numeric_id"]==proof["id"]
+        record=db.execute("SELECT * FROM numeric_checks WHERE id=?",(proof["id"],)).fetchone()
+        assert record["status"]=="match" and sha(record["archive"])==proof["archive_sha"]
+    print("pg_dump and pg_restore passed with independent verification",flush=True)

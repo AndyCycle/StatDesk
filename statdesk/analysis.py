@@ -69,7 +69,7 @@ def notes(plan):
         "binary":[f"事件为 {plan.event}，非事件为 {plan.other}。Wilson 组内区间，Newcombe 风险差区间，双侧 Fisher 精确检验。"],
         "survival":[f"{plan.censor}={plan.event} 表示事件，{plan.censor}={plan.other} 表示右删失。单位为 {plan.unit}。",
                     "SAS PROC LIFETEST，未分层双侧 log-rank。中位时间和 95% CI 取 Quartiles 表，采用 log-log 变换。NE 表示未达到或无法估计。"],
-        "ae":[f"通过 {plan.subject} 和 {plan.ae_subject} 关联，计入 {plan.teae}={plan.teae_value} 的记录。",
+        "ae":[f"按受试者表的 {plan.subject} 与事件表的 {plan.ae_subject} 关联，计入 {plan.teae}={plan.teae_value} 的记录。",
               "分母为受试者表中筛选后的组内人数，包含无事件者。任何事件、每个 SOC 及 SOC 内的每个 PT 均按受试者去重。",
               "并排显示的治疗组列采用 n (%) [E]，n 为发生人数，E 为事件次数。"],
         "size":["SAS PROC POWER，双侧等方差两独立样本 t 检验。每组可分析人数除以（1 − 脱落率）后向上取整。未考虑期中分析、多重性或聚类。"],
@@ -182,6 +182,8 @@ def compile_program(plan,maps,context):
     code.append(reports(plan,context))
     if k in FIGURES:
         code.append(graph_program(plan,context))
+    if k in {"ancova","ae"}:
+        code.append(template("crosscheck_"+k))
     return "\n".join(code)
 
 
@@ -219,6 +221,9 @@ def collect_result(folder,plan):
     rows=[{"label":key,"value":val} for key,val in read_rows(folder,"metrics",2)]
     result={"tool":plan.tool, "title":plan.title or TOOLS[plan.tool], "notes":notes(plan),
             "metrics":rows,"numbers":numbers,"tables":[],"chart":None}
+    if plan.tool in {"ancova","ae"}:
+        (method,units,tolerance),=read_rows(folder,"crosscheck",3)
+        result["crosscheck"]={"method":method,"units":int(units),"tolerance":float(tolerance)}
     if plan.tool in FIGURES:
         image=folder/"figure.png"
         if not image.exists() or not image.read_bytes().endswith(b"IEND\xaeB\x60\x82"):
@@ -268,10 +273,10 @@ def source_tables(plan,tables):
     return tables
 
 
-def analyse(plan: Plan,tables,inputs,study,author, *, reference=None):
+def analyse(plan: Plan,tables,inputs,study,author, *, reference=None,training=False):
     validate(plan,tables)
     tables=source_tables(plan,tables)
-    context={"code":study["code"],"demo":bool(study["demo"]),"author":author,
+    context={"code":study["code"],"demo":bool(study["demo"]) or training,"author":author,
              "generated":datetime.now(timezone.utc).isoformat(timespec="seconds")}
     audit={**context,"application":VERSION,"plan":plan.model_dump(exclude_defaults=True),"inputs":inputs,
            "procedure":plan.procedure,"output_id":plan.output_id or OUTPUTS[plan.tool]}
@@ -281,6 +286,8 @@ def analyse(plan: Plan,tables,inputs,study,author, *, reference=None):
                                 lambda path:collect_result(path,plan),audit=audit,
                                 reference=reference[1] if reference else None)
     result["sas"]={**meta,"procedure":audit["procedure"], "output_id":audit["output_id"],"generated":context["generated"]}
+    if training:
+        result["sas"]["training"]=True
     return result,archive
 
 
@@ -352,9 +359,11 @@ quit;""")
 quit;""")
             counts.append(("同一受试者分组不一致","conflicts"))
     for name,var in mapping.items():
-        if name.upper() in {"FASFL","SAFFL","ITTFL","PPROTFL","PPSFL","TRTEMFL"}:
-            code.append(f"""proc sql noprint; select sum({var} not in (' ','Y','N')) into :flag{var} trimmed from cohort;quit;""")
-            counts.append((name.upper()+" 标记超出 Y/N/空值","flag"+var))
+        flag=name.lower()
+        if flag in {"fasfl","saffl","ittfl","pprotfl","ppsfl","trtemfl"}:
+            key="flag_"+flag
+            code.append(f"""proc sql noprint; select sum({var} not in (' ','Y','N')) into :{key} trimmed from cohort;quit;""")
+            counts.append((flag.upper()+" 标记超出 Y/N/空值",key))
     code.append("%step(qc);\ndata structural; length c1 $256 c2 $40;")
     for title,v in counts:
         code.append(f" c1={literal(title)};c2=strip(put(&{v},12.));output;")

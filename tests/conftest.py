@@ -8,6 +8,13 @@ from statdesk.api import create_app
 
 @pytest.fixture
 def app(tmp_path):
+    if server := os.getenv("STATDESK_PG_FIXTURE"):
+        import psycopg
+        from statdesk.database import Postgres
+        schema = "trial_" + secrets.token_hex(8)
+        with psycopg.connect(server) as connection:
+            connection.execute(psycopg.sql.SQL("CREATE SCHEMA {}").format(psycopg.sql.Identifier(schema)))
+        return create_app(Postgres(server, schema))
     return create_app(tmp_path/"desk.sqlite3")
 
 

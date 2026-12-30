@@ -1,13 +1,17 @@
-import {s,$,api,btn,empty,field,input,select,note,options,simpleTable,analyst,tableName,activeData,path} from './ui.js';
+import {s,$,api,btn,empty,field,input,select,note,options,simpleTable,analyst,tableName,activeData,path,is,staff} from './ui.js';
 import {esc,icon,mesh,tag,tileIcon,toolInfo,roleName,date} from './visuals.js';
 import {toolsGrid} from './analysis.js';
 
-export const nav = {desk:['统计工作台','desk'],data:['数据集','data'],docs:['项目资料','book'],records:['分析记录','report'],review:['复核队列','review'],audit:['操作日志','history'],members:['成员管理','users']};
+export const projectPages={board:['协作总览','desk'],intake:['需求受理','message'],tasks:['交付计划','review'],
+  transfers:['数据交接','data'],queries:['部门核对','checkdata'],jobs:['SAS 作业','code'],delivery:['交付中心','export']};
+export const nav = {...projectPages,desk:['统计工作台','sparkle'],data:['数据集','data'],docs:['项目资料','book'],
+  records:['分析记录','report'],review:['复核队列','review'],audit:['操作日志','history'],members:['成员管理','users']};
 export const logo=`<div class="brand"><img src="/static/mark.svg" alt="" width="36" height="36"><strong>研衡</strong><span>StatDesk</span></div>`;
 const activate=(id, label, glyph, badge='')=>`<button data-do="${id}" class="navLink ${s.page===id?'chosen':''}">${icon(glyph,19)}${label}${badge}</button>`;
 
 export function modelLabel(){
   switch(s.engine.provider){
+    case 'managed': return '机构 · '+s.state.managed;
     case 'bundled': return 'Qwen2.5 · 本机';
     case 'ollama': return 'Ollama · '+s.engine.model;
     case 'intranet': return '内网 · '+s.engine.model;
@@ -16,17 +20,23 @@ export function modelLabel(){
   }
 }
 export function shell(){
-  const u=s.state.user, p=s.project, n=s.runs.filter(r=>r.state==='pending').length;
-  const bar=Object.entries(nav).filter(([id])=>id!=='members'||u.role==='admin').map(([id,[label,glyph]])=>
-    (id==='records'?'<div class="navLabel">质量管理</div>':'')+activate(id,label,glyph,id==='review'&&n?`<b>${n}</b>`:'')).join('');
+  const u=s.state.user, p=s.project, n=s.runs.filter(r=>r.state==='pending'&&!r.historical).length;
+  const pages=Object.keys(nav).filter(id=>{
+    if(id==='members')return is('admin');
+    if(id in projectPages)return !p.demo && (id!=='jobs'||staff()) && (id!=='transfers'||staff()||is('dm','pm'));
+    return staff();
+  });
+  const badges={review:n,board:s.inbox?.length,jobs:s.work?.jobs.filter(j=>['queued','running'].includes(j.status)).length};
+  const bar=pages.map(id=>(id==='desk'?'<div class="navLabel">统计与质量</div>':'')+
+    activate(id,...nav[id],badges[id]?`<b>${badges[id]}</b>`:'')).join('');
   const pick=s.state.projects.map(v=>`<button type="button" data-do="project" data-id="${v.id}"><span><b>${esc(v.code)}</b>
     <small>${esc(v.title)}</small></span>${v.id===p.id?icon('check'):''}</button>`).join('');
   return `<div id="layout"><div class="curtain" data-do="menu"></div><aside>
     ${logo}
-    <div class="sidebarMain">${analyst()?btn('tools','新建分析','plus','primary newRun'):''}
-      <div class="navLabel">项目空间</div>${bar}
+    <div class="sidebarMain">${!p.demo?btn('newRequest','发起需求','plus','primary newRun'):analyst()?btn('tools','新建分析','plus','primary newRun'):''}
+      ${!p.demo?'<div class="navLabel">项目协作</div>':''}${bar}
     </div><div class="sidebarEnd">
-      ${activate('sas','SAS 连接','code')+activate('models','模型设置','cpu')+activate('help','使用帮助','help')}
+      ${(staff()?activate('sas','SAS 连接','code')+activate('models','模型设置','cpu'):'')+activate(p.demo?'help':'guide','使用帮助','help')}
       <button class="profile" data-do="${u.role==='demo'?'setup':'account'}">
         <span class="avatar">${u.role==='demo'?icon('user',20):esc(u.name.slice(0,1).toUpperCase())}</span>
         <span><strong>${esc(u.name)}</strong><small>${u.role==='demo'?'创建本机账户':roleName[u.role]}</small></span>${icon('next',15)}
@@ -34,11 +44,13 @@ export function shell(){
       <header><button class="square menu" title="切换侧栏" aria-label="切换侧栏" data-do="menu">${icon('menu',19)}</button>
       <div class="sep"></div>
       <details class="projectPick"><summary>${icon('project',17)}<b>${esc(p.code)}</b>${p.demo?'<span class="demo">模拟项目</span>':''}${icon('down',14)}</summary>
-        <div class="pop"><div class="popTitle">切换项目</div>${pick}${analyst()?btn('newProject','新建项目','plus','text'):''}</div></details>
+        <div class="pop"><div class="popTitle">切换项目</div>${pick}${analyst()&&!s.state.training?btn('newProject','新建项目','plus','text'):''}</div></details>
       <span class="slash">/</span><span class="crumb">${nav[s.page]?.[0]||'分析详情'}</span>
       <div class="spacer"></div>
-      <button data-do="sas" class="secure" title="检测 SAS 连接">${icon('shield',16)}${s.state.sas.installed?'SAS 9.4 · 本机':'SAS 未配置'}</button>
-      <button class="modelPill" data-do="models" title="设置模型"><span></span><b>${esc(modelLabel())}</b>${icon('down',14)}</button>
+      ${s.state.training?btn('persona','演练 · '+roleName[u.role],'users','practiceBtn'):''}
+      ${staff()?`<button data-do="sas" class="secure" title="检测 SAS 连接">${icon('shield',16)}${s.state.sas.installed?'SAS 9.4 · '+(s.state.team?'服务端':'本机'):'SAS 未配置'}</button>
+        <button class="modelPill" data-do="models" title="设置模型"><span></span><b>${esc(modelLabel())}</b>${icon('down',14)}</button>`:
+        `<span class="deptName">${icon('shield',16)}${roleName[u.role]}</span>`}
       </header><main></main></div></div>`;
 }
 export function heading(title, sub, button=''){
@@ -49,8 +61,8 @@ export const sources = items=>items?.length?`<div class="sources">${items.map((i
 export function recordList(rows){
   return rows.length?`<div class="card scroll"><table class="records"><thead><tr><th>分析名称</th><th>分析者</th><th>生成时间</th><th>状态</th><th></th></tr></thead><tbody>
     ${rows.map(r=>`<tr data-do="record" data-id="${r.id}" tabindex="0"><td><div class="runName">${tileIcon(r.tool)}<div><strong>${esc(r.title)}</strong>
-      <small>#${String(r.id).padStart(3,'0')} · ${esc(s.state.tools[r.tool])}</small></div></div></td>
-    <td>${esc(r.author)}</td><td class="num">${date(r.created)}</td><td>${tag(r.state)}</td><td>${icon('next',16)}</td></tr>`).join('')}
+      <small>#${String(r.id).padStart(3,'0')} · ${esc(s.state.tools[r.tool])} · ${r.task_id?'任务 #'+r.task_id:s.project.demo?'演示':'内部校对'}</small></div></div></td>
+    <td>${esc(r.author)}</td><td class="num">${date(r.created)}</td><td>${r.historical?'历史 · 已退出交付':tag(r.state)}</td><td>${icon('next',16)}</td></tr>`).join('')}
     </tbody></table></div>`:empty('暂无记录','当前筛选范围内没有分析记录。',analyst()?btn('tools','新建分析','plus'):'');
 }
 
@@ -58,8 +70,8 @@ function dialogue(){
   return `<div id="messages">${s.chat.map((m,i)=>m.role==='user'?`<div class="userMsg">${esc(m.text)}</div>`:
   `<div class="agentMsg"><span class="botIcon">${icon('sparkle',18)}</span><div>
   <div class="inline"><b>研衡助手</b><small>${esc(m.model)}</small></div><p>${esc(m.text)}</p>
-  ${m.tool&&m.tool!=='answer'&&analyst()?`<button class="suggest" data-do="suggest" data-id="${i}">${tileIcon(m.tool)}<span><strong>${esc(s.state.tools[m.tool])}</strong>
-  <small>${m.table?esc(m.table):'检查分析配置'} · 待确认</small></span><b>设置参数 ${icon('arrow',16)}</b></button>`:''}
+  ${analyst()?(m.calls||[]).map((call,j)=>`<button class="suggest" data-do="suggest" data-id="${i}" data-index="${j}">${tileIcon(call.tool)}<span><strong>${esc(s.state.tools[call.tool])}</strong>
+  <small>${call.table?esc(call.table):'检查分析配置'} · 待确认</small></span><b>设置参数 ${icon('arrow',16)}</b></button>`).join(''):''}
   ${sources(m.sources)}${m.error?btn('models','模型设置','settings','text'):''}
   </div></div>`).join('')}
   ${s.pending?`<div class="agentMsg"><span class="botIcon">${icon('sparkle')}</span><p class="thinking">正在处理问题…</p></div>`:''}</div>`;
@@ -131,7 +143,7 @@ export function historyPage(review=false){
   const selected=review?'pending':'';
   return `<div class="page">${heading(review?'复核队列':'分析记录',review?'由独立复核人核对输入版本、统计口径和输出，再填写意见。':'查看分析结果、复用参数或导出文件。',!review&&analyst()?btn('tools','新建分析','plus','primary'):'')}
     <div class="filters"><div class="filterSearch">${icon('search',16)}<input id="filterText" placeholder="搜索分析名称或编号" aria-label="搜索分析"></div>
-    ${select('status',[['','全部状态'],['pending','待复核'],['approved','已复核'],['returned','已退回'],['draft','草稿']],selected,'aria-label="状态"')}</div>
-    <div id="list">${recordList(s.runs.filter(r=>!selected||r.state===selected))}</div></div>`;
+    ${select('status',[['','全部状态'],['pending','待复核'],['approved','已复核'],['returned','已退回'],['draft','草稿'],['historical','已退出交付']],selected,'aria-label="状态"')}</div>
+    <div id="list">${recordList(s.runs.filter(r=>!selected||(!r.historical&&r.state===selected)))}</div></div>`;
 
 }

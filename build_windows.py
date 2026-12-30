@@ -81,17 +81,22 @@ def main():
              "--distpath",str(target.parent),"--workpath",str(build/"work"),"--specpath",str(build),
              "--icon",str(build/"StatDesk.ico"),"--paths",str(ROOT),
              "--collect-submodules","uvicorn","--collect-data","docx","--collect-submodules","pyreadstat",
+             "--collect-all","psycopg_binary",
              "--copy-metadata","opentelemetry-api","--copy-metadata","fastapi"]
-    for name in ("pytest","striprtf","IPython","polars","scipy","pandas","matplotlib","tkinter"):
+    for name in ("pytest","striprtf","IPython","polars","scipy","pandas","matplotlib","tkinter","trustme"):
         options.extend(["--exclude-module",name])
     for name,dest in (("web","statdesk/web"),("sas","statdesk/sas"),("example.json","statdesk")):
         options.extend(["--add-data",str(ROOT/"statdesk"/name)+":"+dest])
     PyInstaller.__main__.run([*options,str(ROOT/"run.py")])
+    shutil.copyfile(target/"StatDesk.exe",target/"StatDesk-Training.exe")
     copy_licenses(target)
     shutil.copytree(ROOT/"examples"/"HZN-204",target/"examples"/"HZN-204")
+    (target/"examples"/"pilot").mkdir()
+    for name in ("sample.csv","template.csv"):
+        shutil.copyfile(ROOT/"examples"/"pilot"/name,target/"examples"/"pilot"/name)
     if args.model:
         copy_model(args.model.resolve(),target)
-    for name in ("README.md","VALIDATION.md"):
+    for name in ("README.md","VALIDATION.md","TEAM.md","ACCEPTANCE.md"):
         if (ROOT/name).is_file():
             shutil.copyfile(ROOT/name,target/name)
     print("StatDesk",VERSION,target/"StatDesk.exe")

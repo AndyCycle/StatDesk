@@ -152,7 +152,7 @@ function attachControls(form,k,t,p,aeTable){
   Object.entries(p.where??(k==='mmrm'&&s.project.demo&&t.name==='ADVS.csv'?{PARAMCD:'SBP'}:{})).forEach(([key,v])=>addRow(key,v));
 }
 
-export function planDialog(k, complete, p={}, parent=null){
+export function planDialog(k,complete,p={},parent=null,task=null){
   if(!analyst()) throw new Error('复核员仅可查看和复核记录。');
   if(!toolInfo[k])throw new Error('未知工具。');
   const needData=!['size','sap'].includes(k);
@@ -178,7 +178,8 @@ export function planDialog(k, complete, p={}, parent=null){
     body+=`<div id="controls">${controls(k,t,p,aeTable)}</div>`;
   }
   body+=note(s.project.demo?'演示项目仅供演练。每次运行都将保存新的 SAS 记录。':'确认后由本机 SAS 执行。提交复核需核对输出编号和方案版本，涉及数据时还需填写人群说明与截止日期。');
-  const form=modal(s.state.tools[k],parent?`基于记录 #${parent} 创建新版`:'SAS 9.4 · 核对分析参数与输出信息',body,k==='sap'?'用 SAS 生成草稿':'确认并运行 SAS',async fd=>{
+  const caption=task?`任务 #${task.tid} · 已锁定批次依据与输入版本`:parent?`基于记录 #${parent} 创建新版`:'SAS 9.4 · 核对分析参数与输出信息';
+  const form=modal(s.state.tools[k],caption,body,task?'提交 SAS 队列':k==='sap'?'用 SAS 生成草稿':'确认并运行 SAS',async fd=>{
     const data={tool:k};
     for(const [key,val] of fd.entries()){
       if(['continuous','categorical','keys'].includes(key))data[key]=fd.getAll(key);
@@ -191,12 +192,16 @@ export function planDialog(k, complete, p={}, parent=null){
     if(where.length!==new Set(where).size)throw new Error('筛选列重复，请每列只设一个条件。');
     if(where.length)data.where=Object.fromEntries(where.map((col,i)=>[col,fd.getAll('where_val')[i]]));
     const context=s.project.id;
-    const result=await api(path('/runs'+(parent?'?parent='+parent:'')),data);
+    const result=task?await api(path('/jobs'),{tid:task.tid,rev:task.rev,key:task.key,plan:{...data,...task.fixed}}):
+      await api(path('/runs'+(parent?'?parent='+parent:'')),data);
     if(s.project.id!==context)return;
     dialog.close();
     await complete(result);
   },'planDialog');
-  form.dataset.loading='SAS 正在运行…';
+  form.dataset.loading=task?'正在提交队列…':'SAS 正在运行…';
+  if(task)for(const name of Object.keys(task.fixed)){
+    if(form.elements[name])form.elements[name].disabled=true;
+  }
   if(needData){
     attachControls(form,k,t,p,aeTable);
     form.elements.dataset_id.onchange=e=>{

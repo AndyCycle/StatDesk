@@ -1,0 +1,137 @@
+/* Verification only for the unmodified HZN-204 synthetic ADSL.csv in UTF-8.
+   No production macros, PROC TTEST, FREQ or LIFETEST. Run in a fresh batch directory. */
+%macro input_file;
+ %if %sysfunc(fileref(adslcsv)) ne 0 %then %do;
+   filename adslcsv 'ADSL.csv' encoding='utf-8';
+ %end;
+%mend;
+%input_file;
+data subjects;
+ length id $32 planned actual $40 fas saf $4 sex $8 resp $4;
+ infile adslcsv dsd dlm=',' firstobs=2 truncover;
+ input id planned actual fas saf age sex bmi base week12 raw_change resp day censored;
+ if fas='Y';
+ if missing(id) or planned not in ('安慰剂组','试验组') or resp not in ('Y','N',' ')
+    or not (day>0) or censored not in (0,1) then abort cancel;
+ arm=(planned='试验组');
+ if nmiss(week12,base)=0 then change=week12-base;
+ if not missing(resp) then success=(resp='Y');
+run;
+proc sort data=subjects; by id; run;
+data _null_;
+ set subjects;
+ by id;
+ if not (first.id and last.id) then abort cancel;
+run;
+
+%macro record(name,expression);
+ key="&name"; value=&expression;
+ if missing(value) then abort cancel;
+ output;
+%mend;
+
+proc summary data=subjects nway;
+ class arm;
+ var change success;
+ output out=moments n(change success)=n r mean(change)=avg var(change)=v sum(success)=hits;
+run;
+data endpoints(keep=method key value);
+ length method $12 key $32;
+ set moments(where=(arm=0) rename=(n=n0 r=r0 avg=m0 v=v0 hits=b0));
+ set moments(where=(arm=1) rename=(n=n1 r=r1 avg=m1 v=v1 hits=b1));
+ method='welch';
+ a=v0/n0; b=v1/n1;
+ delta=m1-m0; se=sqrt(a+b); t=delta/se;
+ df=(a+b)**2/(a*a/(n0-1)+b*b/(n1-1));
+ margin=quantile('t',.975,df)*se;
+ %record(difference,delta); %record(se,se); %record(df,df); %record(t,t);
+ %record(lower,delta-margin); %record(upper,delta+margin); %record(p,2*probt(-abs(t),df));
+
+ /* Fixed margins: sum probabilities of tables no more likely than the observed table.
+    Direct combinations are intended only for these small synthetic counts. */
+ method='binary';
+ events=b0+b1;
+ denom=comb(r0+r1,events);
+ observed=comb(r0,b0)*comb(r1,b1)/denom;
+ fisher=0; mass=0;
+ do i=max(0,events-r0) to min(r1,events);
+   probability=comb(r1,i)*comb(r0,events-i)/denom;
+   mass=mass+probability;
+   if probability<=observed*(1+1e-12) then fisher=fisher+probability;
+ end;
+ if abs(1-mass)>1e-10 then abort cancel;
+ %record(control_events,b0); %record(test_events,b1); %record(p,fisher);
+ /* Invert the score quadratic for each arm, then combine asymmetric distances. */
+ array count[2] r0 r1;
+ array hit[2] b0 b1;
+ array lo[2] lo0 lo1;
+ array hi[2] hi0 hi1;
+ z2=quantile('chisquare',.95,1);
+ do j=1 to 2;
+   qa=count[j]+z2; qb=2*hit[j]+z2; qc=hit[j]**2/count[j];
+   root=sqrt(qb**2-4*qa*qc);
+   lo[j]=(qb-root)/(2*qa); hi[j]=(qb+root)/(2*qa);
+ end;
+ p0=b0/r0; p1=b1/r1; diff=p1-p0;
+ %record(difference,diff);
+ %record(lower,diff-sqrt((p1-lo1)**2+(hi0-p0)**2));
+ %record(upper,diff+sqrt((hi1-p1)**2+(p0-lo0)**2));
+run;
+
+/* Traverse observation times backwards. Tied events and censorings all enter the risk set. */
+proc sort data=subjects; by descending day; run;
+data day_counts;
+ set subjects;
+ by descending day;
+ if first.day then do; d0=0; d1=0; exit0=0; exit1=0; end;
+ if arm then do; risk1+1; d1+(censored=0); exit1+1; end;
+ else do; risk0+1; d0+(censored=0); exit0+1; end;
+ if last.day;
+ keep day risk0 risk1 d0 d1 exit0 exit1;
+run;
+data logrank(keep=method key value);
+ length method $12 key $32;
+ set day_counts end=done;
+ d=d0+d1; n=risk0+risk1;
+ failures+d;
+ score+(d1-risk1*d/n);
+ if n>1 then variance+(d*(n-d)*risk0*risk1/(n*n*(n-1)));
+ if done;
+ if not (variance>0) then abort cancel;
+ method='survival';
+ x2=score**2/variance;
+ %record(events,failures); %record(censored,n-failures);
+ %record(chi_square,x2); %record(p,1-probchi(x2,1));
+run;
+data _null_;
+ set endpoints logrank;
+ file 'secondary_values.tsv' encoding='utf-8' dsd dlm='09'x;
+ put method key value :best32.;
+run;
+
+proc sort data=day_counts; by day; run;
+data _null_;
+ set day_counts;
+ retain km0 km1 1;
+ file 'secondary_km.tsv' encoding='utf-8' dsd dlm='09'x;
+ if exit0 then do;
+   arm=0; km0=km0*(1-d0/risk0); put arm day km0 :best32.;
+ end;
+ if exit1 then do;
+   arm=1; km1=km1*(1-d1/risk1); put arm day km1 :best32.;
+ end;
+run;
+proc sort data=subjects; by arm; run;
+data _null_;
+ set subjects;
+ by arm;
+ array at_risk[7] _temporary_;
+ if first.arm then do i=1 to 7; at_risk[i]=0; end;
+ do i=1 to 7;
+    if day>=14*(i-1) then at_risk[i]=at_risk[i]+1;
+ end;
+ file 'secondary_risks.tsv' encoding='utf-8' dsd dlm='09'x;
+ if last.arm then do i=1 to 7;
+    timepoint=14*(i-1); total=at_risk[i]; put arm timepoint total;
+ end;
+run;

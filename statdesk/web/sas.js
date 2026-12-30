@@ -3,7 +3,8 @@ import {esc,icon} from './visuals.js';
 
 export function connection(){
   const info=s.state.sas;
-  const form=modal('SAS 连接','本机统计引擎 · 独立批处理',`
+  const host=s.state.team?'共享服务器':'本机';
+  const form=modal('SAS 连接',host+'统计引擎 · 独立批处理',`
     ${note(info.installed?'已找到 SAS 程序和 UTF-8 配置文件。点击下方按钮运行一项实际检验。':'未找到 SAS 9.4 或 UTF-8 配置。请检查安装路径并重启工作台。',''+(info.installed?'':'warn'))}
     <div class="helpBlock first">
       <h4>SAS 9.4 · 统计分析</h4>
@@ -11,7 +12,7 @@ export function connection(){
       <div class="inline connectBar">${btn('checkSas','运行连接测试','play','primary')}<small id="testStatus" role="status"></small></div>
       <div id="sasResult"></div>
       <h4>桌面 SAS · 查看程序</h4>
-      <p>${info.bridge?'已发现 sas-bridge.ps1。打开一个空闲的桌面 SAS 后，可从分析记录将程序载入编辑器。工作台不会向该会话提交程序。':'未找到 sas-bridge.ps1。可下载程序后在编辑器中查看。'}</p>
+      <p>${s.state.team||s.state.training?'当前模式关闭桌面会话桥接。可从分析记录查看程序。':info.bridge?'已发现 sas-bridge.ps1。打开一个空闲的桌面 SAS 后，可从分析记录将程序载入编辑器。工作台不会向该会话提交程序。':'未找到 sas-bridge.ps1。可下载程序后在编辑器中查看。'}</p>
       ${info.bridge?`<div class="inline connectBar">${btn('desktop','检查桌面会话','launch','outline')}<small id="desktopState"></small></div>`:''}
     </div>
     <div class="helpBlock"><h4>配置路径</h4><p>如安装在其他位置，设置环境变量 STATDESK_SAS_EXE 和 STATDESK_SAS_CONFIG 后重启应用。需要有效的本机 SAS 授权，部分分析要求 SAS/STAT。</p></div>`);
@@ -19,7 +20,7 @@ export function connection(){
   check.onclick=()=>busy(check,async()=>{
     $('.formError',form).hidden=true;
     $('#sasResult',form).replaceChildren();
-    $('#testStatus',form).textContent='正在启动本机 SAS…';
+    $('#testStatus',form).textContent='正在启动'+host+' SAS…';
     try {
       const m=await api(path('/sas/check'),{});
       $('#sasResult',form).innerHTML=note(`连接通过 · SAS ${m.version} · ${m.encoding} · 返回码 ${m.rc} · ${m.seconds} 秒`);

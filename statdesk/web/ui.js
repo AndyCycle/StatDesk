@@ -24,21 +24,30 @@ export function toast(text, bad=false) {
 }
 export async function api(url, body, binary=false) {
   const config = {cache:'no-store', headers:{'X-StatDesk':'1'}};
+  if(s.state?.user)config.headers['X-StatDesk-User']=String(s.state.user.id);
   if(body!==undefined){
     config.method='POST';
     config.headers['Content-Type']=binary?'application/octet-stream':'application/json';
     config.body=binary ? body : JSON.stringify(body);
   }
-  let r;
-  try { r=await fetch('/api'+url,config); }
-  catch { throw new Error('本地服务未响应，请检查研衡是否仍在运行。'); }
-  const type = r.headers.get('Content-Type')||'';
-  const data = type.includes('application/json') ? await r.json() : type.includes('text/plain') ? await r.text() : null;
+  let r,type,data;
+  try {
+    r=await fetch('/api'+url,config);
+    type=r.headers.get('Content-Type')||'';
+    data=type.includes('application/json') ? await r.json() : type.includes('text/plain') ? await r.text() : null;
+  } catch(error) {
+    if(!(error instanceof TypeError))throw error;
+    if(body===undefined)throw new Error('工作区未响应，请检查网络与研衡服务状态。');
+    throw new Error(url.endsWith('/requests')?'未收到完整回执。网络恢复后可在原表单按原内容再次提交，或先查看需求列表。':
+      '未收到完整回执，操作结果尚未确认。恢复连接后请刷新并核对最新记录，避免重复提交。');
+  }
   if(!r.ok){
     if(r.status===401 && url!=='/login') location.reload();
-    throw new Error(data?.error || `服务返回 ${r.status}，操作未完成。`);
+    const failure=new Error(data?.error || `服务返回 ${r.status}，操作未完成。`);
+    failure.status=r.status;
+    throw failure;
   }
-  if(type.includes('application/zip'))return r.blob();
+  if(type.includes('application/zip')||type.includes('text/csv'))return r.blob();
   return data;
 }
 export function showError(message, container=dialog) {
@@ -94,6 +103,9 @@ export const s = {state:null, project:null, tables:[], docs:[], runs:[], members
   page:'desk', chat:[], input:'', includeDocs:false, engine:{provider:'offline'}, pending:false};
 export const path = trail=>`/projects/${s.project.id}${trail}`;
 export const activeData = id=>s.tables.find(x=>x.id===Number(id));
-export const analyst = ()=> s.state.user.role!=='reviewer';
+export const is = (...roles)=>roles.includes(s.state.user.role);
+export const staff = ()=>is('admin','lead','analyst','reviewer','demo');
+export const lead = ()=>is('admin','lead');
+export const analyst = ()=>is('admin','lead','analyst','demo');
 export const tableName = d=>`${d.name}  ·  ${d.info.n.toLocaleString()} 行  ·  #${d.id}`;
 export const fdate = t=>new Date(t).toLocaleString('zh-CN',{hour12:false});

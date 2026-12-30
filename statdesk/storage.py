@@ -1,17 +1,17 @@
-"""SQLite project records. All access from the API is scoped to the active project."""
+"""Project records on SQLite or PostgreSQL. All reads are scoped to the active project."""
 import hashlib
 import hmac
 import json
 import secrets
-import sqlite3
 import time
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import VERSION, DeskError
 from .data import encode, read_document, sha
 from .demo import CODE, TITLE, PROTOCOL
+from .database import Postgres, begin as begin, connect, initialize
+from .work_schema import SCHEMA as WORK_SCHEMA
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
@@ -50,29 +50,18 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-@contextmanager
-def connect(path):
-    conn = sqlite3.connect(path, timeout=10, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    try:
-        with conn:
-            yield conn
-    finally:
-        conn.close()
-
-
 def audit(db, pid, uid, action, detail=""):
     db.execute("INSERT INTO audit(pid,uid,created,action,detail) VALUES(?,?,?,?,?)",
                (pid, uid, now(), action, detail))
 
 
 def add_file(db, pid, uid, kind, name, digest, content, info, archive=None):
-    try:
-        file_id = db.execute("INSERT INTO files(pid,uid,kind,name,sha,created,info,content) VALUES(?,?,?,?,?,?,?,?)",
-                             (pid, uid, kind, name, digest, now(), encode(info), encode(content))).lastrowid
-    except sqlite3.IntegrityError:
-        raise DeskError("该文件已在此项目中，内容一致，无需重复导入。", 409) from None
+    row = db.execute("""INSERT INTO files(pid,uid,kind,name,sha,created,info,content) VALUES(?,?,?,?,?,?,?,?)
+                        ON CONFLICT(pid,kind,sha) DO NOTHING RETURNING id""",
+                     (pid, uid, kind, name, digest, now(), encode(info), encode(content))).fetchone()
+    if not row:
+        raise DeskError("该文件已在此项目中，内容一致，无需重复导入。", 409)
+    file_id = row["id"]
     if archive:
         db.execute("INSERT INTO import_evidence VALUES(?,?,?)", (file_id, sha(archive), archive))
     audit(db, pid, uid, "导入数据" if kind == "table" else "添加资料", f"#{file_id} · {name} · {digest[:12]}")
@@ -80,15 +69,17 @@ def add_file(db, pid, uid, kind, name, digest, content, info, archive=None):
 
 
 def init(path):
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    if not isinstance(path, Postgres):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
     with connect(path) as db:
-        db.execute("PRAGMA journal_mode=WAL")
-        db.executescript(SCHEMA)
-        db.execute("BEGIN IMMEDIATE")
+        initialize(db, SCHEMA + WORK_SCHEMA)
         if db.execute("SELECT id FROM users LIMIT 1").fetchone():
             return
         db.execute("INSERT INTO users(id,name,role) VALUES(1,'演示用户','demo')")
         db.execute("INSERT INTO projects(id,code,title,demo) VALUES(1,?,?,1)", (CODE, TITLE))
+        if isinstance(path,Postgres):
+            db.execute("ALTER TABLE users ALTER COLUMN id RESTART WITH 2")
+            db.execute("ALTER TABLE projects ALTER COLUMN id RESTART WITH 2")
         for file in json.loads(Path(__file__).with_name("example.json").read_text(encoding="utf-8")):
             add_file(db, 1, 1, "table", file["name"], file["sha"], file["data"], file["info"])
         name = f"{CODE} 演示方案 v1.0.txt"
@@ -158,9 +149,9 @@ def save_run(db, pid, uid, plan, inputs, result, parent, archive):
     archive_sha = sha(archive)
     digest = sha(encode([VERSION, body, inputs, result, archive_sha]).encode())
     rid = db.execute("""INSERT INTO runs(pid,uid,created,version,title,tool,plan,inputs,result,digest,parent)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
                      (pid, uid, now(), VERSION, result["title"], plan.tool, encode(body), encode(inputs),
-                      encode(result), digest, parent)).lastrowid
+                      encode(result), digest, parent)).fetchone()["id"]
     db.execute("INSERT INTO evidence VALUES(?,?,?)", (rid, archive_sha, archive))
     meta = result["sas"]
     audit(db, pid, uid, "SAS 完成", f"#{rid} · PROC {meta['procedure']} · {meta['job']} · {digest[:12]}")
