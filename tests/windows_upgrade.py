@@ -69,7 +69,7 @@ def verify(old,new,base):
     saved=before/"workspace.sqlite3"
     digest=hashlib.sha256(saved.read_bytes()).digest()
     shutil.copytree(before,after)
-    with edition(new,after,"2.0.0") as c:
+    with edition(new,after,"2.1.0") as c:
         c.post("/api/login",json=owner).raise_for_status()
         p="/api/projects/"+str(project["id"])
         assert c.get(p+"/work").raise_for_status().json()["tasks"]==[]
@@ -87,12 +87,12 @@ def verify(old,new,base):
                 second.terminate()
                 second.wait(timeout=20)
         latest=c.post(runs,json=record["plan"]).raise_for_status().json()
-        assert latest["id"]!=record["id"] and latest["version"]=="2.0.0"
+        assert latest["id"]!=record["id"] and latest["version"]=="2.1.0"
         assert latest["result"]["numbers"]==record["result"]["numbers"]
         assert c.get(url).raise_for_status().json()==record
         assert c.post(qc_url+"/reproduce",json={}).status_code==409
         updated=c.post(runs,json=qc["plan"]).raise_for_status().json()
-        assert updated["id"]!=qc["id"] and updated["version"]=="2.0.0"
+        assert updated["id"]!=qc["id"] and updated["version"]=="2.1.0"
         mapped=dict(qc["result"]["numbers"])
         mapped["flag_fasfl"]=mapped.pop("flagc004")
         mapped["flag_saffl"]=mapped.pop("flagc005")
@@ -101,13 +101,13 @@ def verify(old,new,base):
         assert c.get(qc_url).raise_for_status().json()==qc
         assert c.get(qc_url+"/export/zip").raise_for_status().content==qc_zip
     assert hashlib.sha256(saved.read_bytes()).digest()==digest
-    print("1.1.0 to 2.0.0 passed for cold copy, account, project, archives, cross-version refusal, one queue, ANCOVA and QC flag mapping")
+    print("1.1.0 to 2.1.0 passed for cold copy, account, project, archives, cross-version refusal, one queue, ANCOVA and QC flag mapping")
 
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("old",type=Path,help="Trusted local 1.1.0 StatDesk.exe")
-    parser.add_argument("--new",type=Path,help="Trusted 2.0.0 StatDesk.exe, defaults to source")
+    parser.add_argument("--new",type=Path,help="Trusted 2.1.0 StatDesk.exe, defaults to source")
     args=parser.parse_args()
     with TemporaryDirectory(prefix="statdesk-migration-") as work:
         verify(args.old,args.new,Path(work))

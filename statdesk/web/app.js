@@ -31,7 +31,7 @@ function clearTalk(){
   s.chat=[];s.pending=false;s.input='';s.includeDocs=false;
 }
 async function switchProject(pid){
-  clearTalk();currentRun=null;s.work=null;s.brief=null;s.inbox=[];
+  clearTalk();currentRun=null;s.work=null;s.brief=null;s.activity=null;s.inbox=[];
   s.project=s.state.projects.find(p=>p.id===pid);
   if(!s.project)return start(pid);
   s.active=null;
@@ -39,7 +39,7 @@ async function switchProject(pid){
   await refresh(s.project.demo?'desk':'board');
 }
 let fetchVersion=0;
-const editing=()=>dialog.open||$('#briefText')?.value||$('#workSearch')?.value||$('[name=workState]')?.value||$('[name=workBatch]')?.value||$('.projectPick[open]');
+const editing=()=>dialog.open||s.page==='activity'&&s.activity?.expanded||$('#briefText')?.value||$('#workSearch')?.value||$('[name=workState]')?.value||$('[name=workBatch]')?.value||$('.projectPick[open]');
 async function refresh(page=s.page,background=false){
   const pid=s.project.id,load=++fetchVersion,teamPage=page in workPages||page==='result';
   const queue=[api(path(''))];
@@ -47,8 +47,11 @@ async function refresh(page=s.page,background=false){
     queue.push(api(path('/work')),api('/inbox'));
     if(is('pm')||staff())queue.push(api(path('/brief')));
   }
-  const [state,work,inbox,brief]=await Promise.all(queue);
+  if(page==='activity')queue.push(api(path('/activity')));
+  const responses=await Promise.all(queue);
   if(s.project.id!==pid||fetchVersion!==load||(background&&(s.page!==page||editing())))return;
+  s.activity=page==='activity'?responses.pop():null;
+  const [state,work,inbox,brief]=responses;
   if(work){s.work=work;s.inbox=inbox.items;s.inboxRevision=inbox.revision;s.brief=brief;}
   s.tables=state.files.filter(f=>f.kind==='table');s.docs=state.files.filter(f=>f.kind==='doc');
   s.runs=state.runs;s.members=state.members;
@@ -195,6 +198,20 @@ function reviewDialog(submit){
 const actions={
   ...workActions({refresh,switchProject}),
   sync:()=>refresh(),
+  moreActivity:async()=>{
+    const view=s.activity;
+    const older=await api(path('/activity?before='+view.next));
+    if(view!==s.activity||s.page!=='activity')return;
+    view.expanded=true;
+    view.items.push(...older.items);
+    view.next=older.next;
+    $('main').innerHTML=workPages.activity();
+  },
+  markActivity:async({id})=>{
+    const result=await api(path('/activity/read'),{through:+id});
+    await refresh();
+    toast(result.unread?'已记录阅读位置。还有 '+result.unread+' 条新动态。':'已更新个人阅读位置。');
+  },
   checkTrace:()=>modal('核验并导出内部追溯索引',s.project.code,
     note('将核验分析存档、快照、独立复核关联和交付包。索引含项目人员、核对往来、审核意见及处理过程，限授权内部质量核查使用。','warn'),
     '开始核验',async()=>{
@@ -278,7 +295,7 @@ async function synchronize(){
     if(latest.uid!==s.state.user.id){location.reload();return;}
     if(s.project.id!==pid||!(s.page in workPages))return;
     const sync=$('#sync');
-    if(latest.revision===s.work.revision&&latest.inbox===s.inboxRevision&&(!s.brief||s.brief.revision===latest.revision)){
+    if(latest.revision===s.work.revision&&latest.read===s.work.activity.read&&latest.inbox===s.inboxRevision&&(!s.brief||s.brief.revision===latest.revision)){
       if(sync)sync.textContent='已同步 · v'+latest.revision;
       return;
     }

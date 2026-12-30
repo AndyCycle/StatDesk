@@ -100,4 +100,9 @@ def exercise_roster(admin,address,trust):
             assert len(brief["tasks"])==100 and brief["batches"][0]["planned"]==100
             history=get(members[site,"lead"],p+f"/tasks/{winner['id']}")["history"]
             assert sum(e["label"]=="调整排期" for e in history)==1
+            feed=get(members[site,"pm"],p+"/activity?limit=5")
+            assert feed["items"][0]["schedule"]["new_due"]==winner["due"]
+            assert feed["unread"]>100 and "private-" not in str(feed)
+            assert post(members[site,"pm"],p+"/activity/read",through=feed["items"][0]["id"])["unread"]==0
+            assert get(members[site,"pm2"],p+"/activity")["unread"]==feed["unread"]
         print("20 sessions, 14 requests, 2 x 100 plans, 2 schedule conflicts, 20 cross-project denials verified",flush=True)

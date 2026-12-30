@@ -91,6 +91,10 @@ def entries(db,pid):
               (SELECT uid FROM audit WHERE pid=?) ORDER BY id"""),
         "intake.json":dump("""SELECT id,uid,department,priority,due,tool,reference,status,rev,created FROM intake
                              WHERE pid=? ORDER BY id"""),
+        "intake_links.json":dump("SELECT * FROM intake_links WHERE pid=? ORDER BY iid"),
+        "batch_scopes.json":dump("SELECT * FROM batch_scopes WHERE pid=? ORDER BY eid"),
+        "event_details.json":dump("""SELECT d.* FROM event_details d JOIN work_events e ON e.id=d.eid
+                                     WHERE e.pid=? ORDER BY d.eid"""),
     }
     for table in ("batches","transfers","tasks","quality","queries","handoffs","citations","work_events","audit"):
         sort="rid" if table=="quality" else "id"

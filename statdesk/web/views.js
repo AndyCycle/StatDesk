@@ -2,7 +2,7 @@ import {s,$,api,btn,empty,field,input,select,note,options,simpleTable,analyst,ta
 import {esc,icon,mesh,tag,tileIcon,toolInfo,roleName,date} from './visuals.js';
 import {toolsGrid} from './analysis.js';
 
-export const projectPages={board:['协作总览','desk'],intake:['需求受理','message'],tasks:['交付计划','review'],
+export const projectPages={board:['协作总览','desk'],activity:['项目动态','history'],intake:['需求受理','message'],tasks:['交付计划','review'],
   transfers:['数据交接','data'],queries:['部门核对','checkdata'],jobs:['SAS 作业','code'],delivery:['交付中心','export']};
 export const nav = {...projectPages,desk:['统计工作台','sparkle'],data:['数据集','data'],docs:['项目资料','book'],
   records:['分析记录','report'],review:['复核队列','review'],audit:['操作日志','history'],members:['成员管理','users']};
@@ -26,7 +26,8 @@ export function shell(){
     if(id in projectPages)return !p.demo && (id!=='jobs'||staff()) && (id!=='transfers'||staff()||is('dm','pm'));
     return staff();
   });
-  const badges={review:n,board:s.inbox?.length,jobs:s.work?.jobs.filter(j=>['queued','running'].includes(j.status)).length};
+  const badges={review:n,board:s.inbox?.length,activity:s.work?.activity.unread,
+    jobs:s.work?.jobs.filter(j=>['queued','running'].includes(j.status)).length};
   const bar=pages.map(id=>(id==='desk'?'<div class="navLabel">统计与质量</div>':'')+
     activate(id,...nav[id],badges[id]?`<b>${badges[id]}</b>`:'')).join('');
   const pick=s.state.projects.map(v=>`<button type="button" data-do="project" data-id="${v.id}"><span><b>${esc(v.code)}</b>

@@ -11,9 +11,10 @@ from . import storage as store
 from .access import DB, LABELS
 from .api import create_app, authenticate
 from .coordination import Form, check
-from .planning import Batch, Assignment, Progress, create_batch, assign, update_task
+from .planning import Batch, Assignment, Progress, ConfirmedScope, create_batch, assign, confirm_scope, update_task
 from .transfers import Proposal, Disposition, decide, propose
-from .work import Intake, Decision, create_request, decide as intake_decision
+from .intake import Intake, create_request
+from .work import Decision, decide as intake_decision
 
 PEOPLE={"lead":"林统计","analyst":"周主程","reviewer":"陈复核","dm":"梁数据","mw":"顾写作","pm":"沈项目","pv":"宋安全"}
 
@@ -45,7 +46,7 @@ def seed(path):
             db.commit()
             return result["id"]
 
-        bid=batch("DRY-01",require_numeric=True,separate_signer=True)
+        bid=batch("DRY-01",require_numeric=True,separate_signer=True,require_scope=True)
         final=batch("DESIGN")
         def current(b):
             return db.execute("SELECT rev FROM batches WHERE id=?",(b,)).fetchone()["rev"]
@@ -58,6 +59,7 @@ def seed(path):
             ("mw","受试者基线特征","按分析集提供年龄、性别和基线值汇总。","baseline","","",None,6,"normal"),
             ("pv","安全性附表需求澄清","需确认治疗期定义和编码版本后安排附表。","ae","","",None,4,"normal"),
         ]
+        expected=[]
         for i,(role,title,body,tool,output,population,primary,days,priority) in enumerate(requests,1):
             due=today+timedelta(days=days)
             item=create_request(pid,Intake(title=title,body=body,tool=tool,due=due,priority=priority,
@@ -65,6 +67,8 @@ def seed(path):
             db.commit()
             if output:
                 b=final if tool=="size" else bid
+                if b==bid:
+                    expected.append(dict(iid=item["id"],request_rev=item["rev"]+1,output=output,tool=tool))
                 t=assign(pid,Assignment(bid=b,batch_rev=current(b),iid=item["id"],rev=item["rev"],
                         output=output,title=title,tool=tool,population=population,primary=primary,
                         secondary="ADAE" if tool=="ae" else None,owner=people["analyst"]["id"],
@@ -77,6 +81,10 @@ def seed(path):
             elif role=="pv":
                 intake_decision(pid,item["id"],Decision(action="clarify",note="请补充编码版本、窗口与表壳。",rev=1),db,lead)
                 db.commit()
+        versions={str(t["id"]):t["rev"] for t in db.execute("SELECT id,rev FROM tasks WHERE bid=?",(bid,))}
+        confirm_scope(pid,bid,ConfirmedScope(rev=current(bid),versions=versions,items=expected,
+                      note="模拟表壳 TFL v2.0，核对三项交付"),db,lead)
+        db.commit()
         for alias in ("ADSL","ADAE"):
             fid=db.execute("SELECT id FROM files WHERE pid=? AND name=?",(pid,alias+".csv")).fetchone()["id"]
             prop=propose(db,pid,bid,dm,Proposal(alias=alias,reference="DM-TR-01",rev=current(bid)),fid)

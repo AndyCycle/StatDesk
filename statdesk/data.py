@@ -39,9 +39,9 @@ def text_file(content):
     raise DeskError("请使用 UTF-8 或 GB18030 文本编码。")
 
 
-def check_office(content):
+def check_office(content,max_unpacked=80*1024*1024):
     with zipfile.ZipFile(io.BytesIO(content)) as package:
-        if sum(f.file_size for f in package.infolist()) > 80 * 1024 * 1024 or len(package.infolist()) > 4000:
+        if sum(f.file_size for f in package.infolist()) > max_unpacked or len(package.infolist()) > 4000:
             raise DeskError("Office 文件解压后过大，请拆分后导入。")
 
 

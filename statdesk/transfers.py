@@ -96,7 +96,8 @@ def propose(db,pid,bid,user,body,fid):
                  VALUES(?,?,?,?,?,?,?,?,?) RETURNING id""",
                  (pid,bid,user["id"],alias,fid,file["sha"],snapshot_sha,body.reference,store.now())).fetchone()["id"]
     db.execute("UPDATE batches SET rev=rev+1 WHERE id=?",(bid,))
-    event(db,pid,user,"batch",bid,"提交数据",f"{alias} · {body.reference} · {file['sha'][:12]}")
+    eid=event(db,pid,user,"batch",bid,"提交数据",f"{alias} · {body.reference} · {file['sha'][:12]}")
+    db.execute("INSERT INTO event_details(eid,transfer_id) VALUES(?,?)",(eid,key))
     return lookup(db,"transfers",pid,key)
 
 
@@ -135,7 +136,8 @@ def decide(project: ProjectId,key: int,body: Disposition,db: DB,user: User):
     db.execute("UPDATE transfers SET status=?,rev=rev+1,reviewer=?,response=? WHERE id=?",
                ("active" if accepted else "rejected",user["id"],body.note,key))
     db.execute("UPDATE batches SET rev=rev+1 WHERE id=?",(bid,))
-    event(db,project,user,"batch",bid,"验收通过" if accepted else "退回数据",f"{alias} · #{key} · {body.note}")
+    eid=event(db,project,user,"batch",bid,"验收通过" if accepted else "退回数据",f"{alias} · #{key} · {body.note}")
+    db.execute("INSERT INTO event_details(eid,transfer_id) VALUES(?,?)",(eid,key))
     return lookup(db,"transfers",project,key)
 
 

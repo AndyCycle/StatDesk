@@ -7,12 +7,12 @@ from pydantic import ValidationError
 
 from . import DeskError
 from .access import DB, User, ProjectId, read_view, LEADS, REQUEST_LIMITS, require, lock_project
-from .coordination import check, event
+from .coordination import check, event, history
 from .data import read_table, sha
 from .operations import attachment
 from .plan import OUTPUTS
 from .agent import TOOLS
-from .triage import draft_outputs
+from .triage import request_draft
 from .planning import (Assignment, PROGRAMMERS, REVIEWERS, active_request, open_batch,
                        roster, validate_output, add_output, accept_request)
 
@@ -40,7 +40,9 @@ def template(project:ProjectId,iid:int,bid:int,db:DB,user:User,draft:bool=False)
     sheet.title="输出分派"
     sheet.append(headers(b,r))
     if draft:
-        rows=draft_outputs(r["body"],r["department"])
+        proposal=request_draft(r,history(db,project,"request",iid))
+        check(not proposal["draft_warnings"],"需求中有更正、冲突或模板未覆盖的内容，请人工核对并填写模板。",422)
+        rows=proposal["outputs"]
         check(0<len(rows)<=100,"没有可直接拆分的受支持输出，或超出单次 100 行，请先拆分需求。",422)
         for item in rows:
             sheet.append([item["output"],TOOLS[item["tool"]],item["tool"],None,None,None,None,None,

@@ -23,7 +23,7 @@ export const tag=k=>`<span class="phase ${Object.keys(badges).find(g=>badges[g].
 export const rowBtns=(...items)=>`<div class="rowBtns">${items.filter(Boolean).join('')}</div>`;
 export const kv=rows=>`<dl class="properties">${rows.map(([k,v])=>`<div><dt>${esc(k)}</dt><dd>${esc(v||'—')}</dd></div>`).join('')}</dl>`;
 export const log=rows=>`<div class="chronology">${[...rows].reverse().map(r=>`<article><b>${esc(r.label)}</b>
-  <small>${esc(r.author)} · ${date(r.created)}</small><p>${esc(r.note)}</p></article>`).join('')}</div>`;
+  <small>${esc(r.author)} · ${date(r.created)}${r.label==='补充资料'?' · #'+r.id:''}</small><p>${esc(r.note)}</p></article>`).join('')}</div>`;
 const priority=k=>`<span class="priority ${k}">${priorities[k]}</span>`;
 const stamp=()=>`<button data-do="sync" class="sync" id="sync" title="刷新当前页面">${icon('refresh',13)}已同步 · v${s.work.revision}</button>`;
 const table=(labels,rows)=>`<div class="scroll"><table class="register"><thead><tr>${labels.map(l=>`<th>${l}</th>`).join('')}</tr></thead>
@@ -79,7 +79,7 @@ function helper(){
   const hint={pm:'整理本周交付进度和阻塞项',mw:'准备 CSR 的第 12 周 ANCOVA 结果',pv:'按 SOC 和 PT 汇总治疗期不良事件',
     dm:'核查 ADSL 的重复键和缺失率'}[s.state.user.role]||'规划基线特征表和第 12 周 ANCOVA 分析';
   return `<section class="card teamAssistant">
-    <h3>${icon('sparkle',19)}研衡助手</h3><p>输入工作需求，预检方法和待确认信息。</p>
+    <h3>${icon('sparkle',19)}研衡助手</h3><p>预检工作需求，或查询“哪些表逾期了”。</p>
     <textarea id="briefText" aria-label="工作需求" placeholder="${esc(hint)}" maxlength="2000" rows="3"></textarea>
     <div> <small>${esc(modelLabel())}</small>${btn('preflight','预检需求','arrow','primary')}</div>
   </section>`;
@@ -88,10 +88,11 @@ function batchSummary(){
   if(!s.work.batches.length)return empty('尚无批次',lead()?'建立一个交付批次，指定分析依据。':'等待统计负责人登记批次。',lead()?btn('newBatch','建立批次','plus'):'');
   return `<div class="batchRows">${s.work.batches.map(b=>{
     const active=s.work.tasks.filter(t=>t.bid===b.id&&t.status!=='withdrawn');
-    const complete=active.filter(t=>t.status==='approved').length;
+    const complete=active.filter(t=>t.status==='approved'&&!t.needs_rerun).length;
     return `<button data-do="${staff()?'batch':'tasks'}" data-id="${b.id}" class="batchRow"><div><b>${esc(b.code)}</b>${tag(b.status)}</div>
       <progress max="${active.length||1}" value="${complete}" aria-label="复核进度"></progress>
-      <div><small>已复核 ${complete} / ${active.length}</small><small>截至 ${esc(b.cutoff)}</small></div></button>`;
+      <div><small>已复核 ${complete} / ${active.length}</small><small>截至 ${esc(b.cutoff)}</small></div>
+      ${b.scope?.pending?'<small class="overdue">交付范围待确认</small>':b.scope?`<div><small>应交 ${b.scope.items.length} 项</small>${b.scope.basis_changed||b.scope.differences.length?'<small class="overdue">范围待核对</small>':'<small>范围一致</small>'}</div>`:''}</button>`;
   }).join('')}</div>`;
 }
 function board(){
@@ -112,10 +113,12 @@ function intake(){
   const items=s.work.requests;
   const list=items.length?table(['需求','发起部门','优先级','期望日期','状态',''],items.map(r=>{
     const detail=staff()||own(r.uid);
-    return row([label(r.title,'REQ-'+r.id+' · '+(s.state.tools[r.tool]||'待确认')),label(dept(r.department),r.author),
+    return row([label(r.title,['REQ-'+r.id,r.external_id,s.state.tools[r.tool]||'待确认'].filter(Boolean).join(' · ')),label(dept(r.department),r.author),
       priority(r.priority),esc(r.due),tag(r.status),detail?icon('next',16):''],detail?'request':'',r);
   })):empty('暂无申请','发起首条需求，注明用途、期望日期和已有资料。',btn('newRequest','发起需求','plus'));
-  return filtered('需求受理','按申请人和统计团队权限展示正文，项目管理可跟踪排期。',btn('newRequest','发起需求','plus','primary'),items,list,false);
+  const actions=rowBtns(items.some(r=>r.external_id)?btn('receipts','登记回执','export'):'',
+    btn('register','批量登记','import'),btn('newRequest','发起需求','plus','primary'));
+  return filtered('需求受理','按申请人和统计团队权限展示正文，项目管理可跟踪排期。',actions,items,list,false);
 }
 function taskTable(items,compact=false){
   if(!items.length)return empty('暂无计划输出','受理申请后，统计负责人可将一项需求拆分成多张表或图。',btn('intake','查看需求','message'));
@@ -125,7 +128,7 @@ function taskTable(items,compact=false){
     const open=staff()?'task':is('pm')?'schedule':'request';
     return row([label(t.title,t.output+' · '+batch(t.bid)?.code),
       ...(rich?[label(person(t.owner),person(t.reviewer)),priority(t.priority)]:[]),due(t),
-      tag(t.status)+(t.unassigned?.length?'<small class="overdue">待交接</small>':''),icon('next',15)],open,
+      tag(t.needs_rerun?'invalidated':t.status)+(t.unassigned?.length?'<small class="overdue">待交接</small>':''),icon('next',15)],open,
       open==='request'?{...t,id:t.iid}:t);
   }));
 }
@@ -174,4 +177,34 @@ function queries(){
     empty('暂无核对单',staff()?'从交付任务发起核对，指定一个已授权的部门联系人。':'需要你核对的事项会出现在这里和我的待办中。');
   return filtered('部门核对','核对单未关闭时，关联输出不能通过独立复核或签发。',staff()?btn('tasks','选择任务','review'):'',items,list,false);
 }
-export const workPages={board,intake,tasks,transfers,queries,jobs,delivery};
+function activitySubject({entity,target}){
+  if(entity==='member')return [person(target)+' · #'+target,''];
+  const item=keyOf(entity==='batch'?'batches':entity==='query'?'queries':entity+'s',target);
+  if(!item)return ['#'+target,''];
+  switch(entity){
+    case 'request':return [['REQ-'+target,item.external_id,item.title].filter(Boolean).join(' · '),staff()||own(item.uid)?'request':''];
+    case 'task':return [batch(item.bid).code+' · '+item.output+' · '+item.title,staff()?'task':is('pm')?'schedule':'tasks'];
+    case 'batch':return [item.code,staff()?'batch':'delivery'];
+    case 'transfer':return [batch(item.bid).code+' · '+item.alias+' #'+target,is('pm')?'transfers':'transfer'];
+    case 'handoff':return [item.batch+' · '+item.output+' · 交接单 #'+target,lead()||own(item.uid)?'handoff':'delivery'];
+    case 'query':return ['Q-'+target+' · '+item.output,'query'];
+  }
+}
+function activity(){
+  const {items,next,read,unread}=s.activity;
+  const mark=unread&&items.length?action('markActivity','将这批及更早的动态标为已读',items[0].id,'outline','check'):'';
+  const header=heading('项目动态',s.project.code+' · '+unread+' 条未读。阅读位置仅自己可见，签收、核对和复核须另行处理。',rowBtns(mark,stamp()));
+  const feed=items.map(e=>{
+    const [subject,open]=activitySubject(e),d=e.schedule;
+    const change=d?`<p>${esc(d.old_due)} → ${esc(d.new_due)}　${priorities[d.old_priority]} → ${priorities[d.new_priority]}</p>`:'';
+    const who=[e.author,dept(e.role)].filter(Boolean).join(' · ');
+    return `<article class="activityItem ${e.id>read?'fresh':''}">
+      <div class="workTitle"><strong>${esc(e.label)}${e.id>read?'<span class="miniCount">未读</span>':''}</strong>
+      <p>${esc(subject)}</p>${change}<small>${date(e.created)} · ${esc(who)}</small></div>
+      ${open?action(open,'查看',e.target,'text','next'):''}</article>`;
+  }).join('');
+  return `<div class="page teamPage">${header}<section class="card worklist">
+    ${feed||empty('暂无项目动态','这里会列出你有权查看的需求、任务和交接变更。')}
+    ${next?'<div class="older">'+btn('moreActivity','查看更早的动态','down')+'</div>':''}</section></div>`;
+}
+export const workPages={board,activity,intake,tasks,transfers,queries,jobs,delivery};

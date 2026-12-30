@@ -12,16 +12,28 @@ CREATE INDEX IF NOT EXISTS intake_project ON intake(pid,uid);
 CREATE TABLE IF NOT EXISTS intake_keys(
  iid INTEGER PRIMARY KEY REFERENCES intake(id), pid INTEGER NOT NULL REFERENCES projects(id),
  uid INTEGER NOT NULL REFERENCES users(id), token TEXT NOT NULL, UNIQUE(pid,uid,token));
+CREATE TABLE IF NOT EXISTS intake_links(
+ iid INTEGER PRIMARY KEY REFERENCES intake(id), pid INTEGER NOT NULL REFERENCES projects(id),
+ department TEXT NOT NULL, external_id TEXT NOT NULL, uid INTEGER NOT NULL REFERENCES users(id),
+ sha TEXT NOT NULL, line INTEGER NOT NULL, UNIQUE(pid,department,external_id));
 CREATE TABLE IF NOT EXISTS work_events(
  id INTEGER PRIMARY KEY, pid INTEGER NOT NULL REFERENCES projects(id), uid INTEGER NOT NULL REFERENCES users(id),
  entity TEXT NOT NULL, target INTEGER NOT NULL, label TEXT NOT NULL, note TEXT NOT NULL, created TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS history_project ON work_events(pid,entity,target,id);
 CREATE INDEX IF NOT EXISTS changes_project ON work_events(pid,id);
+CREATE TABLE IF NOT EXISTS activity_reads(
+ pid INTEGER NOT NULL REFERENCES projects(id), uid INTEGER NOT NULL REFERENCES users(id),
+ through_id INTEGER NOT NULL REFERENCES work_events(id), PRIMARY KEY(pid,uid));
 CREATE TABLE IF NOT EXISTS batches(
  id INTEGER PRIMARY KEY, pid INTEGER NOT NULL REFERENCES projects(id), code TEXT NOT NULL,
  source TEXT NOT NULL, shell TEXT NOT NULL, cutoff TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 1,
  require_numeric INTEGER NOT NULL DEFAULT 0, separate_signer INTEGER NOT NULL DEFAULT 0,
  status TEXT NOT NULL DEFAULT 'open', created TEXT NOT NULL, UNIQUE(pid,code));
+CREATE TABLE IF NOT EXISTS batch_scopes(
+ eid INTEGER PRIMARY KEY REFERENCES work_events(id), pid INTEGER NOT NULL REFERENCES projects(id),
+ bid INTEGER NOT NULL REFERENCES batches(id), source TEXT NOT NULL, shell TEXT NOT NULL,
+ cutoff TEXT NOT NULL, items TEXT);
+CREATE INDEX IF NOT EXISTS scope_batch ON batch_scopes(pid,bid,eid);
 CREATE TABLE IF NOT EXISTS tasks(
  id INTEGER PRIMARY KEY, pid INTEGER NOT NULL REFERENCES projects(id), bid INTEGER NOT NULL REFERENCES batches(id),
  iid INTEGER NOT NULL REFERENCES intake(id), output TEXT NOT NULL, title TEXT NOT NULL, tool TEXT NOT NULL,
@@ -40,6 +52,9 @@ CREATE TABLE IF NOT EXISTS transfers(
 CREATE UNIQUE INDEX IF NOT EXISTS active_transfer ON transfers(bid,alias) WHERE status='active';
 CREATE UNIQUE INDEX IF NOT EXISTS proposed_transfer ON transfers(bid,alias) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS transfers_project ON transfers(pid,bid);
+CREATE TABLE IF NOT EXISTS event_details(
+ eid INTEGER PRIMARY KEY REFERENCES work_events(id), transfer_id INTEGER REFERENCES transfers(id),
+ old_due TEXT, new_due TEXT, old_priority TEXT, new_priority TEXT);
 CREATE TABLE IF NOT EXISTS jobs(
  id INTEGER PRIMARY KEY, pid INTEGER NOT NULL REFERENCES projects(id), tid INTEGER NOT NULL REFERENCES tasks(id),
  uid INTEGER NOT NULL REFERENCES users(id), token TEXT NOT NULL, task_rev INTEGER NOT NULL,

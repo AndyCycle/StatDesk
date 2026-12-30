@@ -1,11 +1,13 @@
 """Workload and deadlines use the delivery register, never counts of SAS runs."""
 from datetime import date, timedelta
 import io
+import re
 
 from fastapi import APIRouter, Request
 
-from . import storage as store
+from . import coverage, storage as store
 from .access import DB, User, ProjectId, LEADS, STAFF, lock_project, read_view, require
+from .agent import TOOLS
 from .coordination import project_updates, revision
 from .delivery import handoffs
 from .operations import attachment
@@ -34,6 +36,7 @@ def progress(db,pid,user):
     version=revision(db,pid)
     plan=work_plan(db,pid,user)
     sent=handoffs(db,pid,user)
+    latest={h["tid"]:h["status"] for h in reversed(sent)}
     today=date.today().isoformat()
     people={p["id"]:p["name"] for p in plan["people"]}
     tasks=[]
@@ -43,12 +46,19 @@ def progress(db,pid,user):
         active=[t for t in rows if t["status"]!="withdrawn"]
         linked=[h for h in sent if h["bid"]==b["id"] and h["status"] not in ("recalled","retired")]
         counts.append({"id":b["id"],"code":b["code"],"planned":len(active),"withdrawn":len(rows)-len(active),
-                       "compiled":sum(t["status"] in ("draft","review","approved") for t in active),
-                       "approved":sum(t["status"]=="approved" for t in active),"issued":len(linked),
+                       "compiled":sum(t["status"] in ("draft","review","approved") and not t["needs_rerun"] for t in active),
+                       "approved":sum(t["status"]=="approved" and not t["needs_rerun"] for t in active),"issued":len(linked),
                        "accepted":sum(h["status"]=="acknowledged" for h in linked),
                        "issues":sum(h["status"]=="disputed" for h in linked)})
+        if "scope" in b:
+            counts[-1]["scope_issues"]=coverage.issues(b["scope"])
+            if not b["scope"]["pending"]:
+                counts[-1]["expected"]=len(b["scope"]["items"])
         for t in rows:
-            record={k:t[k] for k in ("id","iid","output","title","status","priority","due","rev","unassigned")}
+            record={k:t[k] for k in ("id","iid","output","title","status","priority","due","rev","unassigned","tool")}
+            record["handoff"]=latest.get(t["id"])
+            if t["needs_rerun"]:
+                record.update(status="invalidated",needs_rerun=True)
             tasks.append({**record,"batch":b["code"],"owner":people.get(t["owner"],"待交接"),
                           "reviewer":people.get(t["reviewer"],"待交接")})
     active=[t for t in tasks if t["status"]!="withdrawn"]
@@ -63,7 +73,7 @@ def progress(db,pid,user):
         if t["unassigned"]:
             risks.append("人员待交接")
         if t["status"] in ("blocked","returned","invalidated"):
-            risks.append(STATUS[t["status"]])
+            risks.append("升级后需重跑" if t.get("needs_rerun") else STATUS[t["status"]])
         if t["id"] in holds:
             risks.append("部门核对中")
         if t["id"] in disputed:
@@ -71,6 +81,86 @@ def progress(db,pid,user):
     return {"date":today,"revision":version,"batches":counts,"tasks":tasks,
             "blocked":[t["id"] for t in active if t["risks"]],
             "overdue":[t["id"] for t in active if t["status"]!="approved" and t["due"]<today]}
+
+
+def status_answer(db,pid,user,text,outputs,methods):
+    """Resolve operational questions from the authorized register. Never call an LLM with task data."""
+    full=user["role"] in (*STAFF,"pm")
+    today=date.today()
+    multiple=user["role"] in (*LEADS,"pm") and re.search(
+        r"各项目|所有项目|跨项目|全部项目|多个项目|(?:across|all) (?:the |my |all )?(?:projects|studies)",text,re.I)
+    if multiple:
+        rows=[]
+        for project in project_updates(db,user)[0]:
+            observed=progress(db,project["id"],user)
+            rows.extend(t|{"project":project["code"],"revision":observed["revision"]} for t in observed["tasks"])
+    elif full:
+        rows=progress(db,pid,user)["tasks"]
+    else:
+        latest={h["tid"]:h["status"] for h in reversed(handoffs(db,pid,user))}
+        plan=work_plan(db,pid,user)
+        codes={b["id"]:b["code"] for b in plan["batches"]}
+        rows=[{k:t[k] for k in ("id","output","title","iid","tool","due","priority","rev")}|
+              {"batch":codes[t["bid"]],"status":"invalidated" if t["needs_rerun"] else t["status"]}
+              for t in plan["tasks"]]
+    conditions=[]
+    filters=[]
+    references={int(v) for v in re.findall(r"(?<![a-z0-9])REQ-(\d{1,10})(?!\d)",text,re.I)}
+    if references:
+        filters.append("、".join(f"REQ-{v}" for v in sorted(references)))
+        conditions.append(lambda r:r["iid"] in references)
+    if outputs:
+        filters.append("、".join(outputs))
+        conditions.append(lambda r:r["output"] in outputs)
+    elif methods:
+        filters.append("、".join(TOOLS[k] for k in methods))
+        conditions.append(lambda r:r["tool"] in methods)
+    if re.search(r"本周|这周|this week",text,re.I):
+        monday=today-timedelta(days=today.weekday())
+        start,end=monday,monday+timedelta(days=6)
+    elif re.search(r"未来\s*[7七]\s*天|接下来\s*[7七]\s*天|next (?:7|seven) days",text,re.I):
+        start,end=today,today+timedelta(days=6)
+    elif re.search(r"(?:今天|今日).*到期|due today",text,re.I):
+        start=end=today
+    else:
+        start=end=None
+    missed=re.search(r"应交.*(?:未交|没交)|(?:到期|逾期).*未(?:交付|发出)|past due.*not (?:issued|delivered)",text,re.I)
+    late=re.search(r"逾期|超期|延期|过期|overdue|past due|\blate\b|delayed|behind schedule",text,re.I)
+    def in_window(row):
+        return start.isoformat()<=row["due"]<=end.isoformat()
+    def overdue(row):
+        return row["due"]<today.isoformat() and row["status"]!="approved"
+    if start and late and not missed and re.search(r"到期.{0,6}(?:及|和|或|与|以及|还有)|(?:及|和|或|与).{0,6}到期|and overdue|overdue (?:and|or)",text,re.I):
+        filters.append(f"计划日期 {start} 至 {end}，或早于今天且未复核通过")
+        conditions.append(lambda r:in_window(r) or overdue(r))
+    else:
+        if start:
+            filters.append(f"计划日期 {start} 至 {end}")
+            conditions.append(in_window)
+        if missed:
+            filters.append("已到期未发出")
+            conditions.append(lambda r:r["due"]<=today.isoformat() and r["handoff"] not in ("sent","acknowledged","disputed"))
+        elif late:
+            filters.append("早于今天且未复核通过")
+            conditions.append(overdue)
+    if re.search(r"待签收|尚未签收|未签收|awaiting (?:acknowledg[e]?ment|receipt)",text,re.I):
+        filters.append("已发出待签收")
+        conditions.append(lambda r:r["handoff"]=="sent")
+    if re.search(r"受阻|阻塞|blocked",text,re.I):
+        filters.append("有阻塞或风险" if full else "状态为受阻")
+        conditions.append(lambda r:bool(r["risks"]) if full else r["status"]=="blocked")
+    if re.search(r"待复核|待审核|pending review",text,re.I):
+        filters.append("待复核")
+        conditions.append(lambda r:r["status"]=="review")
+    selected=[]
+    for r in rows:
+        if not full:
+            r["handoff"]=latest.get(r["id"])
+        if r["status"]!="withdrawn" and all(test(r) for test in conditions):
+            selected.append(r)
+    scope="portfolio" if multiple else "project" if full else "own"
+    return {"date":today.isoformat(),"revision":revision(db,pid),"scope":scope,
+            "filters":filters,"tasks":sorted(selected,key=lambda r:(r["due"],r["id"]))}
 
 
 @router.get("/api/projects/{pid}/brief")
@@ -115,9 +205,13 @@ def spreadsheet(project: ProjectId,db: DB,user: User,request: Request):
         ws.oddFooter.left.text=f"{code} / {data['date']} / v{data['revision']}"
         ws.oddFooter.right.text="&P / &N"
 
-    sheet("批次进度",["批次","计划","撤销","已编程","已复核","已发出","已签收","有异议"],
-          [[r[k] for k in ("code","planned","withdrawn","compiled","approved","issued","accepted","issues")]
-           for r in data["batches"]],[24,12,12,12,12,12,12,12])
+    sheet("批次进度",["批次","计划","撤销","已编程","已复核","已发出","已签收","有异议","应交","范围差异数"],
+          [[r[k] for k in ("code","planned","withdrawn","compiled","approved","issued","accepted","issues")]+
+           [r.get("expected","未确认"),len(r["scope_issues"]) if "scope_issues" in r else "未比对"]
+           for r in data["batches"]],[24,12,12,12,12,12,12,12,14,16])
+    if any("scope_issues" in b for b in data["batches"]):
+        sheet("范围核对",["批次","需处理的差异"],[[b["code"],x] for b in data["batches"]
+              for x in b.get("scope_issues",[])],[24,64])
     sheet("交付清单",["批次","需求","编号","输出","主程","复核","状态","计划日期","优先级","风险","版本"],
           [[t["batch"],t["iid"],t["output"],t["title"],t["owner"],t["reviewer"],STATUS[t["status"]],t["due"],
             PRIORITY[t["priority"]]," · ".join(t["risks"]+(["超期"] if t["id"] in data["overdue"] else [])),
@@ -182,6 +276,9 @@ def inbox(db: DB,user: User):
                 label=None
                 if role in (*LEADS,"pm") and t["unassigned"]:
                     label="需要交接"
+                elif t["needs_rerun"]:
+                    if role in LEADS or (t["owner"]==uid and t["status"] in ("returned","draft")):
+                        label="升级后需重跑"
                 elif t["reviewer"]==uid and t["status"]=="review":
                     label="独立复核"
                 elif t["status"]=="blocked" and role in (*LEADS,"pm"):
@@ -192,9 +289,12 @@ def inbox(db: DB,user: User):
                     add("task",t["id"],label,t["output"]+" · "+t["title"],t["due"])
             if role in LEADS:
                 for b in plan["batches"]:
+                    if b["status"]=="open" and coverage.issues(b.get("scope")):
+                        add("batch",b["id"],"核对交付范围",b["code"])
+                        continue
                     active=[t for t in plan["tasks"] if t["bid"]==b["id"] and t["status"]!="withdrawn"]
                     if (b["status"]=="open" and active and
-                        all(t["status"]=="approved" and not t["unassigned"] and t["owner"]!=uid
+                        all(t["status"]=="approved" and not t["needs_rerun"] and not t["unassigned"] and t["owner"]!=uid
                             and (not b["separate_signer"] or t["reviewer"]!=uid) for t in active)
                         and not db.execute("""SELECT 1 FROM transfers WHERE bid=? AND status='pending'
                           UNION ALL SELECT 1 FROM queries q JOIN tasks t ON t.id=q.tid

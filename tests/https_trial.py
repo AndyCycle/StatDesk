@@ -11,6 +11,7 @@ import pytest
 
 from statdesk.data import sha
 from statdesk.sas_engine import execute
+from test_register import register, send as import_tickets, ROW
 from test_team import (BATCH, SAMPLE, accept, assignment, current, get, ok, parallel, post,
                        publish_args, request, review_args, run_output, transfer)
 
@@ -108,7 +109,7 @@ def exercise_team(admin,address,trust,pid,tmp_path):
         assert "mw 仅限本申请正文" not in team.pm.get(p+"/work").text
         assert not get(team.mw,p)["files"]
 
-        b=post(team.lead,p+"/batches",**BATCH,require_numeric=True,separate_signer=True)
+        b=post(team.lead,p+"/batches",**BATCH,require_numeric=True,separate_signer=True,require_scope=True)
         assert b["require_numeric"] and b["separate_signer"]
         body=assignment(team,b,responses["mw"])
         url=p+"/tasks"
@@ -123,10 +124,18 @@ def exercise_team(admin,address,trust,pid,tmp_path):
         rid=run["id"]
         assert team.mw.get(p+f"/runs/{rid}").status_code==403
         review_independently(team,tid,run,tmp_path)
+        assert team.lead.post(p+f"/batches/{b['id']}/publish",json=publish_args(team,b["id"])).status_code==409
+        r=current(team,"requests",task["iid"])
+        checked=post(team.lead,p+f"/batches/{b['id']}/scope",**publish_args(team,b["id"]),
+                     items=[dict(iid=r["id"],request_rev=r["rev"],output=task["output"],tool=task["tool"])])
+        assert not checked["differences"]
         post(team.lead,p+f"/batches/{b['id']}/publish",**publish_args(team,b["id"]))
         handoff=get(team.mw,p+"/work")["handoffs"][0]
         receipt=p+f"/handoffs/{handoff['id']}"
         assert sha(team.mw.get(receipt+"/download").raise_for_status().content)==handoff["sha"]
+        due=post(team.pm,p+"/triage",text="哪些输出待签收？")["progress"]
+        assert [t["id"] for t in due["tasks"]]==[tid]
+        cursor=get(team.mw,p+"/activity")["items"][0]["id"]
         for actor in (team.dm,team.pv,team.pm,team.analyst,team.reviewer):
             assert actor.get(receipt+"/download").status_code==403
         ack=post(team.mw,receipt,action="ack",rev=handoff["rev"],note="模拟章节已核实")
@@ -134,6 +143,7 @@ def exercise_team(admin,address,trust,pid,tmp_path):
         assert get(team.lead,receipt)["uses"]==[ref]
         assert team.pm.get(receipt).status_code==403
         assert ref["reference"] not in team.pm.get(p+"/brief").text
+        assert post(team.pm,p+"/triage",text="哪些输出待签收？")["progress"]["tasks"]==[]
         assert get(team.pm,p+"/brief")["batches"][0]["accepted"]==1
         frozen=current(team,"batches",b["id"])
         post(team.lead,p+f"/batches/{b['id']}/recall",rev=frozen["rev"],note="模拟修订，旧版撤回")
@@ -143,5 +153,15 @@ def exercise_team(admin,address,trust,pid,tmp_path):
         post(team.mw,receipt+f"/uses/{ref['id']}/retire",rev=rev,note="已撤下旧版引用")
         post(team.mw,receipt,action="confirm_recall",rev=rev+1,note="历史副本已回收")
         assert get(team.lead,receipt)["status"]=="retired"
-        print("TLS 7 members + administrator, concurrent 4 requests / 3 reads, 201+409, GLM/REG and delivery passed",
+        assert post(team.mw,p+"/activity/read",through=cursor)["unread"]>0
+        assert "模拟修订" not in str(get(team.mw,p+"/activity"))
+        assert "VAL-01"==get(team.mw,p)["project"]["code"]
+        sheet=register(team.mw,p,ROW)
+        token=ok(import_tickets(team.mw,p,sheet))["token"]
+        apply=lambda:ok(import_tickets(team.mw,p,sheet,token))
+        confirmed=parallel(apply,apply)
+        assert sorted(x["created"] for x in confirmed)==[0,1]
+        assert confirmed[0]["rows"][0]["iid"]==confirmed[1]["rows"][0]["iid"]
+        assert team.mw.get(p+"/receipts.xlsx").raise_for_status().content[:2]==b"PK"
+        print("TLS 7 members + administrator, 4 requests / 3 reads, 201+409, GLM/REG, scope, receipts and activity passed",
               flush=True)

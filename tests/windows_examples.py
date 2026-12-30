@@ -22,7 +22,7 @@ def test_packaged_training_with_samples(tmp_path):
     dest=Path(os.environ["STATDESK_EXAMPLES_DIR"]).resolve()
     assert not dest.exists(),"Use a new empty destination"
     files={}
-    with edition(program,tmp_path/"unused","2.0.0") as lead,ExitStack() as clients:
+    with edition(program,tmp_path/"unused","2.1.0") as lead,ExitStack() as clients:
         assert get(lead,"/api/health")["training"]
         team=SimpleNamespace(lead=lead)
         post(lead,"/api/training/switch",role="lead")

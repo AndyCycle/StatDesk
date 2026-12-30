@@ -5,9 +5,10 @@ from typing import Annotated, Literal
 from fastapi import APIRouter
 from pydantic import Field
 
-from . import storage as store
+from . import VERSION, coverage, storage as store
 from .access import DB, User, ProjectId, read_view, LEADS, STAFF, REQUEST_LIMITS, require, member, lock_project
 from .coordination import Form, Change, Priority, check, event, history, lookup, same
+from .data import encode
 from .plan import OUTPUTS
 
 router=APIRouter()
@@ -25,8 +26,21 @@ class Basis(Form):
 
 class Batch(Basis):
     code: Identifier
+    require_scope: bool = False
     require_numeric: bool = False
     separate_signer: bool = False
+
+
+class ExpectedOutput(Form):
+    iid: int
+    request_rev: int = Field(ge=1)
+    output: Identifier
+    tool: str
+
+
+class ConfirmedScope(Change):
+    items: list[ExpectedOutput] = Field(min_length=1,max_length=1000)
+    versions: dict[str,int]
 
 
 class Assignment(Form):
@@ -77,9 +91,12 @@ def work_plan(db,pid,user):
     enabled={p["id"] for p in people}
     batches=[dict(b) for b in db.execute("SELECT * FROM batches WHERE pid=? ORDER BY id DESC",(pid,))]
     tasks=[]
-    for row in db.execute("""SELECT t.*,i.uid applicant,i.department FROM tasks t JOIN intake i ON t.iid=i.id
+    for row in db.execute("""SELECT t.*,i.uid applicant,i.department,r.version run_version,b.status batch_status
+            FROM tasks t JOIN intake i ON t.iid=i.id JOIN batches b ON b.id=t.bid LEFT JOIN runs r ON r.id=t.rid
             WHERE t.pid=? AND (?=1 OR i.uid=?) ORDER BY t.due,t.id""",(pid,int(staff or pm),user["id"])):
         t=dict(row)
+        version=t.pop("run_version")
+        t["needs_rerun"]=t.pop("batch_status")=="open" and version is not None and version!=VERSION
         if staff or pm:
             t["unassigned"]=[k for k in ("owner","reviewer","applicant") if t[k] not in enabled]
         if not staff:
@@ -88,8 +105,15 @@ def work_plan(db,pid,user):
         tasks.append(t)
     if not (staff or pm or user["role"]=="dm"):
         batches=[b for b in batches if b["id"] in {t["bid"] for t in tasks}]
+    scopes={}
+    if staff or pm:
+        saved=coverage.latest(db,pid)
+        scopes={b["id"]:coverage.compare(saved[b["id"]],b,tasks) for b in batches if b["id"] in saved}
     if not staff:
         batches=[{k:b[k] for k in ("id","code","cutoff","rev","status")} for b in batches]
+    for b in batches:
+        if b["id"] in scopes:
+            b["scope"]=scopes[b["id"]]
     return {"people":people,"batches":batches,"tasks":tasks}
 
 
@@ -105,8 +129,12 @@ def create_batch(project: ProjectId, body: Batch, db: DB, user: User):
     check(row,"项目内该批次编号已存在，请核对交付轮次。")
     numeric="数值核对必需" if body.require_numeric else "数值核对按计划"
     signer="签发独立于主程及复核" if body.separate_signer else "签发独立于主程"
-    event(db,project,user,"batch",row["id"],"建立批次",
-          f"{body.code} · {body.source} · {body.shell} · {body.cutoff} · {numeric} · {signer}")
+    scope=" · 交付范围清单必需" if body.require_scope else ""
+    eid=event(db,project,user,"batch",row["id"],"建立批次",
+              f"{body.code} · {body.source} · {body.shell} · {body.cutoff} · {numeric} · {signer}{scope}")
+    if body.require_scope:
+        db.execute("""INSERT INTO batch_scopes(eid,pid,bid,source,shell,cutoff,items) VALUES(?,?,?,?,?,?,NULL)""",
+                   (eid,project,row["id"],body.source,body.shell,body.cutoff.isoformat()))
     return lookup(db,"batches",project,row["id"])
 
 
@@ -121,6 +149,38 @@ def check_method(department,tool):
     check(tool in OUTPUTS,"请选择支持的 SAS 流程。",422)
     check(REQUEST_LIMITS.get(department,tool)==tool,
           "数据管理仅接收结构质控，安全性仅接收不良事件汇总。请核实需求来源与接收范围。",422)
+
+
+def batch_tasks(db,pid,bid,versions):
+    tasks=db.execute("""SELECT t.*,i.uid applicant,i.department FROM tasks t JOIN intake i ON i.id=t.iid
+                       WHERE t.pid=? AND t.bid=? ORDER BY t.output""",(pid,bid)).fetchall()
+    check({str(t["id"]):t["rev"] for t in tasks}==versions,"清单已变化，请核对最新输出及版本。")
+    return tasks
+
+
+@router.post("/batches/{bid}/scope")
+def confirm_scope(project:ProjectId,bid:int,body:ConfirmedScope,db:DB,user:User):
+    require(user,*LEADS)
+    lock_project(db,project,user)
+    batch=open_batch(db,project,bid)
+    same(batch,body.rev)
+    tasks=batch_tasks(db,project,bid,body.versions)
+    requests,outputs={},{}
+    for entry in body.items:
+        if entry.iid not in requests:
+            requests[entry.iid]=active_request(db,project,entry.iid)
+        req=requests[entry.iid]
+        same(req,entry.request_rev)
+        check_method(req["department"],entry.tool)
+        code=entry.output.upper()
+        check(code not in outputs,f"交付范围清单中 {code} 重复。",422)
+        outputs[code]={"output":code,"iid":entry.iid,"tool":entry.tool,"recipient":req["uid"]}
+    items=encode(list(outputs.values()))
+    eid=event(db,project,user,"batch",bid,"确认交付范围",f"{len(outputs)} 项 · {body.note}")
+    db.execute("""INSERT INTO batch_scopes(eid,pid,bid,source,shell,cutoff,items) VALUES(?,?,?,?,?,?,?)""",
+               (eid,project,bid,batch["source"],batch["shell"],batch["cutoff"],items))
+    db.execute("UPDATE batches SET rev=rev+1 WHERE id=?",(bid,))
+    return coverage.compare(coverage.latest(db,project,bid)[bid],batch,tasks)
 
 
 def validate_output(db,project,body,item):
@@ -218,7 +278,10 @@ def update_task(project: ProjectId, tid: int, body: Progress, db: DB, user: User
             db.execute("UPDATE tasks SET rid=NULL WHERE id=?",(tid,))
             event(db,project,user,"request",t["iid"],label,t["output"])
     db.execute("UPDATE tasks SET status=?,rev=rev+1 WHERE id=?",(state,tid))
-    event(db,project,user,"task",tid,label,note)
+    eid=event(db,project,user,"task",tid,label,note)
+    if action=="schedule":
+        db.execute("""INSERT INTO event_details(eid,old_due,new_due,old_priority,new_priority)
+                    VALUES(?,?,?,?,?)""",(eid,t["due"],body.due.isoformat(),t["priority"],body.priority))
     current=lookup(db,"tasks",project,tid)
     if user["role"]=="pm":
         return {k:current[k] for k in ("id","rev","status","due","priority")}

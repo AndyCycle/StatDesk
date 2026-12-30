@@ -17,6 +17,8 @@ def test_training_is_disposable_and_keeps_personas_separate(tmp_path):
             lead=switch("lead")
             controls={b["code"]:(b["require_numeric"],b["separate_signer"]) for b in lead["batches"]}
             assert controls=={"DRY-01":(1,1),"DESIGN":(0,0)}
+            scope=next(b for b in lead["batches"] if b["code"]=="DRY-01")["scope"]
+            assert not scope["differences"] and len(scope["items"])==3
             assert {"mw","dm","pv","pm"}<={r["department"] for r in lead["requests"]}
             assert len(lead["tasks"])>=4
             assert len(switch("pm")["tasks"])==len(lead["tasks"])
@@ -29,6 +31,23 @@ def test_training_is_disposable_and_keeps_personas_separate(tmp_path):
             assert c.post("/api/models",json={"provider":"intranet","model":"test"}).status_code==403
             assert c.post("/api/sas/desktop",json={}).status_code==403
     assert not path.exists()
+
+
+def test_trial_only_registers_can_be_previewed_and_replayed_by_each_department(tmp_path):
+    from statdesk.training import practice
+    from test_register import send
+    with practice(tmp_path) as app,TestClient(app,base_url="http://127.0.0.1",headers={"x-statdesk":"1"}) as c:
+        for role,tool in [("dm","qc"),("mw","baseline"),("pm","size"),("pv","ae")]:
+            c.post("/api/training/switch",json={"role":role}).raise_for_status()
+            p="/api/projects/"+str(c.get("/api/state").json()["projects"][0]["id"])
+            data=c.get(p+"/register.xlsx?example=true").raise_for_status().content
+            peek=send(c,p,data).raise_for_status().json()
+            assert not peek["errors"] and peek["rows"][0]["tool"]==tool
+            assert send(c,p,data,peek["token"]).raise_for_status().json()["created"]==1
+            assert send(c,p,data,peek["token"]).raise_for_status().json()["created"]==0
+        c.post("/api/training/switch",json={"role":"lead"}).raise_for_status()
+        work=c.get(p+"/work").json()
+        assert len(work["requests"])==10 and len(work["tasks"])==4 and not work["jobs"]
 
 
 def test_cutoff_change_requires_a_new_transfer_but_shell_change_preserves_inputs(tmp_path):
@@ -113,7 +132,7 @@ def test_triage_prevents_false_actions_and_surfaces_model_disagreement(tmp_path,
     from statdesk.training import practice
     def mistaken(*args,**kw):
         return {"model":"test-model","usage":{},"tool":"survival"}
-    monkeypatch.setattr(triage,"ask_model",mistaken)
+    monkeypatch.setattr(triage,"classify",mistaken)
     monkeypatch.setattr(triage,"local_target",lambda *args:None)
     with practice(tmp_path) as app,TestClient(app,base_url="http://127.0.0.1",headers={"x-statdesk":"1"}) as c:
         def send(text,role="mw"):

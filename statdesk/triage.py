@@ -6,14 +6,58 @@ from fastapi import APIRouter, Request
 from pydantic import Field
 
 from . import storage as store
-from .access import DB, User, ProjectId, PARTNERS, REQUEST_LIMITS, lock_project
-from .agent import (OFFLINE_HINTS, SAFETY_CASE, NEGATION, stated_methods, unsupported,
-                    ask_model, positive_request, positive_sentences)
+from .access import DB, User, ProjectId, PARTNERS, REQUEST_LIMITS, lock_project, member
+from .database import snapshot
+from .agent import (TOOLS, OFFLINE_HINTS, SAFETY_CASE, NEGATION, stated_methods, unsupported,
+                    positive_request, positive_sentences)
 from .coordination import Form, check
-from .models import Engine, local_target
+from .models import Engine, complete, local_target
+from .reporting import status_answer
 
 router=APIRouter()
+ROUTING="""你是临床试验统计任务分类员。根据请求选择最符合的一个类别。排除用户明确不要的分析。只输出 JSON 对象，tool 填类别名称。
+qc = 数据质控，缺失、空值、唯一性、主键、重复，data quality or missing values
+baseline = 描述基线特征和人口学，baseline demographics
+welch = 独立两组均值比较，Welch t-test
+ancova = 调整基线的协方差分析，ANCOVA
+mmrm = 重复测量混合模型，MMRM
+binary = 二分类结局，应答率，风险差，Fisher
+survival = 生存曲线或生存时间，Kaplan-Meier，log-rank
+ae = 不良事件，TEAE，ADAE，SOC，PT，adverse events
+size = 估算样本量和把握度，sample size or power
+sap = 起草统计分析计划，draft SAP
+answer = 没有明确分析方法的需求"""
+ROUTE_SCHEMA={"type":"object","properties":{"tool":{"type":"string","enum":[*TOOLS,"answer"]}},
+              "required":["tool"],"additionalProperties":False}
 OUTPUT_CODE=re.compile(r"(?<![a-z0-9])(?:[TLF]\d+(?:\.\d+)+|(?:QC|DESIGN)-\d+)(?![a-z0-9])",re.I)
+EVIDENCE={
+    "资料版本":re.compile(r"(?<![a-z])(?:SAP|Protocol|试验方案|统计分析计划|方案)\s*(?:v(?:ersion)?\.?|版本|第)?\s*\d+(?:\.\d+)*(?:版)?",re.I),
+    "输出编号":OUTPUT_CODE,
+    "分析集":re.compile(r"(?<![a-z0-9_])(?:FAS|ITT|mITT|PPS|SAF|SS|SAFFL|FASFL|ITTFL|PPROTFL)(?![a-z0-9_])|安全集|全分析集|符合方案集",re.I),
+    "数据集":re.compile(r"(?<![a-z0-9_])AD(?:SL|AE|LB|QS|TTE|VS|CM|RS|EX|TR|MH|EG|PC|PP|PRO|IS|CE)(?![a-z0-9_])",re.I),
+    "访视":re.compile(r"第\s*\d+\s*[周天月]|(?:week|day|visit)\s*\d+",re.I),
+    "字典版本":re.compile(r"MedDRA\s*(?:v(?:ersion)?\.?)?\s*\d+(?:\.\d+)+",re.I),
+    "日期":re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)"),
+}
+
+
+def evidence(text):
+    """Quote only literal, positive mentions. No values feed a SAS plan."""
+    quotes=[]
+    for name,pattern in EVIDENCE.items():
+        for value in dict.fromkeys(pattern.findall(text)):
+            quotes.append({"label":name,"text":value})
+    return quotes
+
+
+def progress_question(text):
+    if re.search(r"进度|(?:任务|项目|输出|批次|交付|工作|当前)进展|逾期|超期|延期|排期|谁负责|谁在跟进|何时交付|overdue|project status|"
+                 r"到期未(?:发出|交付)|应交.{0,16}(?:未交|没交)|待签收|未签收|待复核|受阻|past due|pending review|awaiting (?:acknowledg[e]?ment|receipt)|"
+                 r"\bstatus of .{0,40}(?:tables?|TFL|outputs?|tasks?|deliverables?|milestones?)\b|"
+                 r"\b(?:tables?|outputs?|tasks?|deliverables?|milestones?)\b.{0,30}\b(?:late|delayed|behind schedule)\b|"
+                 r"\b(?:late|delayed|blocked)\s+(?:tables?|outputs?|tasks?|deliverables?|milestones?)\b",text,re.I):
+        return True
+    return not stated_methods(text) and re.search(r"周报|阻塞|到期|项目状态|milestones?",text,re.I)
 
 GUIDE={
     "mw":("注明 CSR 章节和表壳编号，引用时逐项核对签发清单。",
@@ -34,6 +78,15 @@ class Brief(Form):
     engine: Engine = Field(default_factory=Engine)
 
 
+def classify(target,engine,text):
+    messages=[{"role":"system","content":ROUTING},{"role":"user","content":text}]
+    result=complete(target,engine.model,messages,64,ROUTE_SCHEMA if engine.structured else None)
+    tool=result["payload"].get("tool")
+    check(isinstance(tool,str) and (tool=="answer" or tool in TOOLS),
+          "本机模型未返回支持的流程代号。请核对模型或使用离线规则。",502)
+    return {"tool":tool,"usage":result["usage"],"model":result["model"]}
+
+
 def engine_access(engine,user,state):
     if engine.provider=="managed":
         check(state.team_mode and state.managed,"未启用服务器指定的本地模型。",403)
@@ -51,7 +104,7 @@ def draft_outputs(text,department):
     """Preserve explicit output codes. Subject sets, owners and tables always need confirmation."""
     sentences=list(positive_sentences(text))
     positive="；".join(sentences)
-    if re.search(SAFETY_CASE,text,re.I) or unsupported(positive):
+    if re.search(SAFETY_CASE,text,re.I) or unsupported(positive) or progress_question(positive):
         return []
     permitted=REQUEST_LIMITS.get(department)
     methods=stated_methods(positive)
@@ -70,6 +123,27 @@ def draft_outputs(text,department):
     return rows
 
 
+def request_draft(item,history):
+    """Include only applicant supplements. Questions from reviewers cannot add work."""
+    texts=[(None,item["body"])]+[(h["id"],h["note"]) for h in history if h["label"]=="补充资料"]
+    sources,rows,warnings=[],[],[]
+    codes={}
+    for event_id,text in texts:
+        outputs=draft_outputs(text,item["department"])
+        sources.append({"event":event_id,"outputs":outputs})
+        if unsupported(positive_request(text)) or re.search(SAFETY_CASE,text,re.I):
+            warnings.append("说明中有超出模板范围的内容。")
+        if event_id and re.search(NEGATION+r"|更正|改为|改用|取代|替换|撤回|作废|以此为准|instead|replace|supersede|correction",text,re.I):
+            warnings.append("补充回复中含更正或排除要求。")
+        for row in outputs:
+            key=row["output"]
+            if key and codes.setdefault(key,row["tool"])!=row["tool"]:
+                warnings.append(f"{key} 对应多种方法。")
+            if row not in rows:
+                rows.append(row)
+    return {"sources":sources,"outputs":[] if warnings else rows,"draft_warnings":list(dict.fromkeys(warnings))}
+
+
 @router.post("/triage")
 def triage(project: ProjectId,body: Brief,user: User,db: DB,request: Request):
     engine=body.engine
@@ -81,20 +155,20 @@ def triage(project: ProjectId,body: Brief,user: User,db: DB,request: Request):
     positive=positive_request(text)
     following,guide=GUIDE[dept]
     result={"department":dept,"next":following,"checklist":guide,"tools":[],"hints":[],
-            "suggestion":None,"model":"离线工具","mode":"proposal","conflict":False,"outputs":[]}
+            "suggestion":None,"model":"离线工具","mode":"proposal","conflict":False,"outputs":[],
+            "reference":"","evidence":[]}
     if re.search(SAFETY_CASE,text,re.I):
         result.update(mode="external",next="本平台不受理个例报告。请按机构流程使用专用安全性系统。",checklist=[])
+    elif progress_question(positive):
+        result.update(mode="progress",next="按当前项目授权范围查询，未提交需求。",checklist=[])
     elif unsupported(positive):
         result.update(mode="manual",next="涉及模板未覆盖的方法。保留原问题，由统计师确认方法与验证方案。")
-    elif re.search(r"进度|周报|排期|阻塞|延期|到期|项目状态|overdue|milestones?|project status",positive,re.I) and not stated_methods(positive):
-        result.update(mode="progress",next="打开进度简报，检查受阻、到期和待签收项。")
     else:
         outputs=draft_outputs(text,dept)
         methods=list(dict.fromkeys(o["tool"] for o in outputs))
         if engine.provider!="offline":
             db.commit()
-            response=ask_model(local_target(engine,request.app.state.runtime),engine.model,text,[],[],
-                               limit=320,structured=engine.structured)
+            response=classify(local_target(engine,request.app.state.runtime),engine,text)
             result.update(model=response["model"],usage=response["usage"],suggestion=response["tool"])
         result.update(tools=methods,outputs=outputs,hints=[OFFLINE_HINTS[k] for k in methods],
                       conflict=result["suggestion"] not in (None,"answer",*methods))
@@ -102,6 +176,18 @@ def triage(project: ProjectId,body: Brief,user: User,db: DB,request: Request):
             result["hints"].append("含明确排除词的分句未自动拆分，请人工核对遗漏与范围。")
         if not methods:
             result.update(mode="clarify",next="请说明希望核对的对象、交付物及分析方法，或保留原文请统计负责人澄清。")
+    if result["mode"] in ("proposal","clarify","manual"):
+        result["evidence"]=evidence(positive)
+        versions=[e["text"] for e in result["evidence"] if e["label"]=="资料版本"]
+        if len(versions)==1:
+            result["reference"]=versions[0]
+    if result["mode"]=="progress":
+        db.commit()
+        snapshot(db)
+        member(db,project,user["id"],user["role"])
+        outputs=list(dict.fromkeys(k.upper() for k in OUTPUT_CODE.findall(positive)))
+        result["progress"]=status_answer(db,project,user,positive,outputs,stated_methods(positive))
+        db.commit()
     lock_project(db,project,user)
     store.audit(db,project,user["id"],"需求预检",f"{engine.provider} · {result['mode']} · 规则 {','.join(result['tools'])} · 模型 {result['suggestion'] or '未调用'}")
     return result

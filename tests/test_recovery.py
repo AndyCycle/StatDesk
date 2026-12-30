@@ -8,6 +8,7 @@ import pytest
 from conftest import require_live_sas
 from test_team import build_team as build_team, prepare_output, run_output, publish_args, post, get
 from https_trial import review_independently
+from test_register import register, send as send_register, ROW
 from statdesk import storage
 from statdesk.delivery import parcel
 from statdesk.data import sha
@@ -21,6 +22,13 @@ def test_database_restore_keeps_decisions_and_sas_evidence_not_sessions(team,app
         pytest.skip("requires the temporary test server")
     assert re.fullmatch("[0-9a-f]{64}",container) and re.fullmatch("trial_[0-9a-f]{16}",src.schema)
     t=prepare_output(team,require_numeric=True,separate_signer=True)
+    sheet=register(team.mw,team.p,ROW)
+    token=send_register(team.mw,team.p,sheet).raise_for_status().json()["token"]
+    linked=send_register(team.mw,team.p,sheet,token).raise_for_status().json()["rows"][0]
+    req=get(team.lead,team.p+f"/requests/{t['iid']}")
+    scope=post(team.lead,team.p+f"/batches/{t['bid']}/scope",**publish_args(team,t["bid"]),
+               items=[dict(output=t["output"],iid=req["id"],request_rev=req["rev"],tool=t["tool"])])
+    assert not scope["differences"]
     r=run_output(team,t)
     review=review_independently(team,t["id"],r,tmp_path)
     proof=get(team.lead,team.p+f"/tasks/{t['id']}")["numeric"][0]
@@ -29,6 +37,8 @@ def test_database_restore_keeps_decisions_and_sas_evidence_not_sessions(team,app
     receipt=team.p+f"/handoffs/{h['id']}"
     ack=post(team.mw,receipt,action="ack",note="模拟签收",rev=1)
     ref=post(team.mw,receipt+"/uses",rev=ack["rev"],reference="CSR v0.1",section="11.2")
+    seen=get(team.mw,team.p+"/activity")["items"][0]["id"]
+    post(team.mw,team.p+"/activity/read",through=seen)
     name="recovery_"+secrets.token_hex(5)
     def pg(*args,stdin=None):
         return subprocess.run(["docker","exec","-i",container,*args],input=stdin,capture_output=True,
@@ -42,6 +52,10 @@ def test_database_restore_keeps_decisions_and_sas_evidence_not_sessions(team,app
     assert verify_database(src)==verify_database(dest)
     with storage.connect(dest) as db:
         assert not db.execute("SELECT 1 FROM sessions").fetchone()
+        assert db.execute("SELECT through_id FROM activity_reads WHERE pid=? AND uid=?",
+                          (team.pid,team.ids["mw"])).fetchone()["through_id"]==seen
+        assert db.execute("SELECT iid FROM intake_links WHERE external_id='MW-017'").fetchone()["iid"]==linked["iid"]
+        assert db.execute("SELECT eid FROM batch_scopes WHERE bid=?",(t["bid"],)).fetchone()["eid"]==scope["event"]
         rules=db.execute("SELECT require_numeric,separate_signer FROM batches WHERE id=?",(t["bid"],)).fetchone()
         assert rules["require_numeric"] and rules["separate_signer"]
         assert storage.get_run(db,team.pid,r["id"])["digest"]==r["digest"]

@@ -1,6 +1,6 @@
 """StatDesk 研衡 · 本地生物统计工作台。"""
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 
 class DeskError(Exception):

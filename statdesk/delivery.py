@@ -7,13 +7,13 @@ import zipfile
 from fastapi import APIRouter, Request
 from pydantic import Field
 
-from . import numeric, storage as store
+from . import coverage, numeric, storage as store
 from .access import DB, User, ProjectId, read_view, LEADS, STAFF, lock_project, member, require
 from .coordination import Form, Change, check, event, lookup, same, history
 from .data import encode, sha
 from .exports import export_record
 from .operations import attachment
-from .planning import open_batch
+from .planning import batch_tasks, open_batch
 from .quality import confirm_repeat, current_run
 from .queries import require_closed
 from .transfers import invalidate
@@ -43,9 +43,8 @@ def checklist(db,pid,bid,user,body):
           "上次召回仍有接收人未确认停用。请先核实旧版副本处置。")
     check(not db.execute("SELECT 1 FROM transfers WHERE bid=? AND status='pending'",(bid,)).fetchone(),
           "仍有未处理的传输，暂缓交付。")
-    tasks=db.execute("""SELECT t.*,i.uid recipient,i.department FROM tasks t JOIN intake i ON i.id=t.iid
-                        WHERE t.pid=? AND t.bid=? ORDER BY t.output""",(pid,bid)).fetchall()
-    check({str(t["id"]):t["rev"] for t in tasks}==body.versions,"清单已变化，请核对最新输出及版本后重新签发。")
+    tasks=batch_tasks(db,pid,bid,body.versions)
+    coverage.require_match(db,pid,batch,tasks)
     items=[]
     for t in tasks:
         require_closed(db,t["id"])
@@ -55,7 +54,7 @@ def checklist(db,pid,bid,user,body):
         check(t["owner"]!=user["id"],"签发人须独立于该批次所有主程。",403)
         check(not batch["separate_signer"] or t["reviewer"]!=user["id"],
               "本批次签发人须独立于所有复核人。",403)
-        member(db,pid,t["recipient"])
+        member(db,pid,t["applicant"])
         item=current_run(db,pid,t)
         qc=db.execute("SELECT * FROM quality WHERE pid=? AND tid=? AND rid=?",(pid,t["id"],t["rid"])).fetchone()
         check(qc and qc["uid"]==t["reviewer"]==item["reviewer"] and qc["digest"]==item["digest"]
@@ -115,7 +114,7 @@ def publish(project: ProjectId,bid: int,body: Publish,user: User,db: DB,request:
     for (task,item),content in zip(items,packets,strict=True):
         hid=db.execute("""INSERT INTO handoffs(pid,bid,tid,rid,uid,issuer,created,sha,digest)
              VALUES(?,?,?,?,?,?,?,?,?) RETURNING id""",
-             (project,bid,task["id"],item["id"],task["recipient"],user["id"],issued,
+             (project,bid,task["id"],item["id"],task["applicant"],user["id"],issued,
               sha(content) if content else "",item["digest"])).fetchone()["id"]
         if content:
             db.execute("INSERT INTO parcels(hid,content) VALUES(?,?)",(hid,content))

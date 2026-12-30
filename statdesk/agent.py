@@ -84,13 +84,19 @@ def ask_model(target: Target, model: str, question: str, columns: list[str], sou
 
 UNSUPPORTED = (r"(?<![a-z])cox(?![a-z])|比例风险|非劣|等效|配对|多重插补|重复测量方差|logistic|逻辑回归|"
                r"(?:分层|stratified).*log.?rank|倾向评分|贝叶斯|multiple imputation|non.?inferior|"
-               r"equivalence|(?<![a-z])paired [tT]|proportional hazards|propensity score|bayesian")
+               r"equivalence|(?<![a-z])paired [tT]|proportional hazards|propensity score|bayesian|"
+               r"插补|填补(?:空值|缺失)|(?:缺失值?|空值).{0,12}填补|\bimput(?:e|ing|ation)\b")
 
 RULES = [
     ("size", r"样本量|样本数|把握度|sample size|(?<![a-z])power(?![a-z])"),
     ("sap", r"(?:起草|拟定|生成|撰写|编写|编制).{0,24}(?:分析计划|SAP)|SAP\s*(?:草稿|工作表|初稿)|(?:draft|prepare|write) (?:an? |the )?(?:statistical analysis plan|SAP\b)"),
-    ("qc", r"质控|核查数据|查重|重复(?!测量)|缺失率|检查数据|质量|QC(?![a-z])|duplicate|missing (?:values|data)|data quality"),
-    ("ae", r"不良事件|安全性汇总|TEAE|ADAE|(?<![a-z])S?AEs?(?![a-z])|adverse events?"),
+    ("qc", r"质控|核查数据|查重|重复(?!测量|给药|用药|剂量|事件)|缺失率|检查数据|数据质量|质量检查|QC(?![a-z])|duplicate|missing (?:values|data)|data quality|"
+           r"空值(?:率|比例|占比|数量|个数)|(?:主键|复合键|联合键|组合键|键值|USUBJID)\s*(?:是否|的)?唯一|"
+           r"同一(?:个|名)?(?:受试者|受试者编号|编号|USUBJID).{0,12}(?:两行|多行|多条记录|出现两次)|"
+           r"\b(?:null|blank) (?:rates?|counts?|values?|proportions?)\b|"
+           r"\b(?:primary|composite|subject) keys?\s+(?:is |are )?unique|uniqueness of (?:the )?(?:primary |composite )?key"),
+    ("ae", r"不良事件|安全性汇总|TEAE|ADAE|(?<![a-z])S?AEs?(?![a-z])|adverse events?|"
+           r"(?<![a-z])(?:SOC|PT)(?![a-z]).{0,20}事件.{0,10}(?:人数|例次|次数|例数)"),
     ("survival", r"生存|Kaplan|log.?rank|(?<![a-z])KM(?![a-z])|删失|survival|time.to.event"),
     ("binary", r"二分类|应答率|缓解率|Fisher|风险差|binary endpoint|response rate|risk difference"),
     ("mmrm", r"MMRM|重复测量混合模型"),

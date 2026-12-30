@@ -42,9 +42,10 @@ def same(row, rev):
 
 
 def event(db, pid, user, entity, target, label, note):
-    db.execute("""INSERT INTO work_events(pid,uid,entity,target,label,note,created)
-                  VALUES(?,?,?,?,?,?,?)""",(pid,user["id"],entity,target,label,note,store.now()))
+    row=db.execute("""INSERT INTO work_events(pid,uid,entity,target,label,note,created)
+                  VALUES(?,?,?,?,?,?,?) RETURNING id""",(pid,user["id"],entity,target,label,note,store.now())).fetchone()
     store.audit(db,pid,user["id"],label,f"{entity} #{target}")
+    return row["id"]
 
 
 def history(db, pid, entity, target):

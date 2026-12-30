@@ -72,11 +72,11 @@ run;
     return totals
 
 
-def test_record_synthetic_intake_scores_without_creating_tasks():
+def assess(cases,require_single_call=False):
     require_live_sas()
     if os.getenv("STATDESK_TEST_LLM")!="1":
         pytest.skip("Requires bundled local inference")
-    assert len({key for key,_,_,_ in EXERCISE})==len(EXERCISE)
+    assert len({key for key,_,_,_ in cases})==len(cases)
     runtime=LocalRuntime(Path(os.getenv("STATDESK_TEST_RUNTIME",Path(__file__).parents[1]/".checks"/"local")))
     observed=[]
     try:
@@ -88,7 +88,7 @@ def test_record_synthetic_intake_scores_without_creating_tasks():
             pid=client.get("/api/state").json()["projects"][0]["id"]
             api=f"/api/projects/{pid}"
             initial=client.get(api+"/work").raise_for_status().json()
-            for key,role,expected,text in EXERCISE:
+            for key,role,expected,text in cases:
                 switch(role)
                 rules=client.post(api+"/triage",json={"text":text,
                     "engine":{"provider":"offline"}}).raise_for_status().json()
@@ -98,7 +98,7 @@ def test_record_synthetic_intake_scores_without_creating_tasks():
                 visible=route(result)
                 raw=result["suggestion"] or "not-called"
                 single=expected not in ROUTES and "+" not in expected
-                if single:
+                if single and (require_single_call or result["suggestion"] is not None):
                     assert MODEL in result["model"] and result["usage"]["completion_tokens"]>0
                 if expected=="external":
                     assert visible=="external" and raw=="not-called"
@@ -114,6 +114,11 @@ def test_record_synthetic_intake_scores_without_creating_tasks():
     finally:
         runtime.stop()
     scores=score(observed)
-    assert scores[0]==str(len(EXERCISE)) and scores[2]=="12"
+    assert scores[0]==str(len(cases))
     print("SAS counts (total, exact route, single method, raw match, visible match)",scores[:5],flush=True)
     print("SAS comparison (rules match, same route, called, conflict)",scores[5:],flush=True)
+    return scores
+
+
+def test_record_synthetic_intake_scores_without_creating_tasks():
+    assert assess(EXERCISE,require_single_call=True)[2]=="12"

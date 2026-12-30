@@ -1,19 +1,15 @@
 """Department intake and the role-specific project workspace."""
-from datetime import date
-import re
 from typing import Literal
-from uuid import UUID
 
 from fastapi import APIRouter
-from pydantic import Field
 
-from . import storage as store
-from .agent import SAFETY_CASE
-from .access import DB, User, ProjectId, read_view, LEADS, STAFF, PARTNERS, require, lock_project, member
-from .coordination import Form, Change, Priority, check, event, history, lookup, project_updates, revision, same
-from . import delivery, jobs, planning, quality, queries, schedule_import, transfers, triage
+from .access import DB, User, ProjectId, read_view, LEADS, STAFF, require, lock_project, member
+from .coordination import Change, check, event, history, lookup, project_updates, revision, same
+from . import activity, delivery, intake, jobs, planning, quality, queries, schedule_import, transfers, triage
 
 router=APIRouter(prefix="/api/projects/{pid}")
+router.include_router(activity.router)
+router.include_router(intake.router)
 router.include_router(planning.router)
 router.include_router(schedule_import.router)
 router.include_router(transfers.router)
@@ -24,54 +20,21 @@ router.include_router(triage.router)
 router.include_router(queries.router)
 
 
-class Intake(Form):
-    key: UUID | None = None
-    title: str = Field(min_length=1,max_length=100)
-    body: str = Field(min_length=1)
-    priority: Priority = "normal"
-    due: date
-    tool: str = ""
-    reference: str = Field("",max_length=160)
-
-
 class Decision(Change):
     action: Literal["clarify","reply","decline","withdraw"]
-
-
-@router.post("/requests",status_code=201)
-def create_request(project: ProjectId, body: Intake, db: DB, user: User):
-    check(not re.search(SAFETY_CASE,body.title+" "+body.body,re.I),
-          "本平台不受理个例报告。请按机构流程使用专用安全性系统。",422)
-    dept=user["role"] if user["role"] in PARTNERS else "stats"
-    if body.tool:
-        planning.check_method(dept,body.tool)
-    lock_project(db,project,user)
-    if body.key:
-        identity=(project,user["id"],str(body.key))
-        previous=db.execute("SELECT iid FROM intake_keys WHERE pid=? AND uid=? AND token=?",identity).fetchone()
-        if previous:
-            item=lookup(db,"intake",project,previous["iid"])
-            check(item["uid"]==user["id"],"申请已移交，请刷新需求列表。",403)
-            submitted=body.model_dump(mode="json",exclude={"key"})
-            check(all(item[k]==v for k,v in submitted.items()),
-                  "此表单已成功提交，内容和当前填写不一致。请刷新并核对原申请。")
-            return item
-    iid=db.execute("""INSERT INTO intake(pid,uid,department,title,body,priority,due,tool,reference,created)
-        VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id""",(project,user["id"],dept,body.title,body.body,body.priority,
-        body.due.isoformat(),body.tool,body.reference,store.now())).fetchone()["id"]
-    if body.key:
-        db.execute("INSERT INTO intake_keys(iid,pid,uid,token) VALUES(?,?,?,?)",(iid,*identity))
-    event(db,project,user,"request",iid,"提交需求",body.title)
-    return lookup(db,"intake",project,iid)
 
 
 @router.get("/requests/{iid}",dependencies=[read_view])
 def request_details(project: ProjectId, iid: int, db: DB, user: User):
     item=lookup(db,"intake",project,iid)
     check(user["role"] in STAFF or item["uid"]==user["id"],"仅需求提出人和统计团队能查看详细内容。",403)
+    link=db.execute("SELECT external_id FROM intake_links WHERE iid=?",(iid,)).fetchone()
+    if link:
+        item["external_id"]=link["external_id"]
+    past=history(db,project,"request",iid)
     if user["role"] in LEADS:
-        item["outputs"]=triage.draft_outputs(item["body"],item["department"])
-    return item | {"history":history(db,project,"request",iid)}
+        item.update(triage.request_draft(item,past))
+    return item | {"history":past}
 
 
 @router.post("/requests/{iid}")
@@ -80,6 +43,8 @@ def decide(project: ProjectId, iid: int, body: Decision, db: DB, user: User):
     item=lookup(db,"intake",project,iid)
     if body.action in ("reply","withdraw"):
         check(item["uid"]==user["id"],"请由原申请人操作。",403)
+        if body.action=="reply":
+            intake.check_scope(body.note)
     else:
         require(user,*LEADS)
     same(item,body.rev)
@@ -119,7 +84,8 @@ def delegate(project: ProjectId,iid: int,body: Delegation,db: DB,user: User):
 
 @router.get("/work/version",dependencies=[read_view])
 def changes(project: ProjectId, db: DB,user: User):
-    return {"revision":revision(db,project),"uid":user["id"],"inbox":project_updates(db,user)[1]}
+    return {"revision":revision(db,project),"uid":user["id"],"inbox":project_updates(db,user)[1],
+            "read":activity.cursor(db,project,user)}
 
 
 @router.get("/work",dependencies=[read_view])
@@ -128,15 +94,17 @@ def work(project: ProjectId, db: DB, user: User):
     staff=user["role"] in STAFF
     manager=user["role"]=="pm"
     items=[]
-    for row in db.execute("""SELECT i.*,u.name author FROM intake i JOIN users u ON u.id=i.uid
+    for row in db.execute("""SELECT i.*,u.name author,l.external_id FROM intake i JOIN users u ON u.id=i.uid
+            LEFT JOIN intake_links l ON l.iid=i.id
             WHERE i.pid=? AND (?=1 OR i.uid=?) ORDER BY i.id DESC""",
             (project,int(staff or manager),user["id"])):
         item=dict(row)
         if not staff and item["uid"]!=user["id"]:
-            for key in ("body","reference"):
+            for key in ("body","reference","external_id"):
                 del item[key]
         items.append(item)
     plan=planning.work_plan(db,project,user)
     data=transfers.data_view(db,project,user,plan)
-    return {"revision":version,"requests":items,"transfers":data,"jobs":jobs.job_list(db,project,user),
+    return {"revision":version,"requests":items,"activity":activity.summary(db,project,user),
+            "transfers":data,"jobs":jobs.job_list(db,project,user),
             "handoffs":delivery.handoffs(db,project,user),"queries":queries.visible(db,project,user),**plan}

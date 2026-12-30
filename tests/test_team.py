@@ -230,6 +230,12 @@ def test_transfer_requires_dm_and_explicit_acceptance(team):
     assert team.dm.post(p+f"/transfers/{sent['id']}",json=dict(action="accept",rev=1,note="自审")).status_code==403
     approved=accept(team,sent)
     assert approved["status"]=="active"
+    changes=get(team.dm,p+"/activity")["items"]
+    assert [(x["entity"],x["target"],x["label"]) for x in changes]==[
+        ("transfer",sent["id"],"验收通过"),("transfer",sent["id"],"提交数据")]
+    assert "TR-01" not in str(changes) and sent["sha"] not in str(changes)
+    assert not get(team.add("anotherdm","dm"),p+"/activity")["items"]
+    assert not any(i["entity"]=="transfer" for i in get(team.mw,p+"/activity")["items"])
     t=current(team,"tasks",task["id"])
     assert t["inputs"]=={"ADSL":sent["fid"]} and t["status"]=="assigned"
     file=get(team.analyst,p)["files"][0]
@@ -476,6 +482,11 @@ def test_handoff_freezes_only_current_outputs_limits_recipients_and_can_be_recal
     assert team.mw.get(route+"/download").status_code==403
     post(team.admin,p+"/members",uid=team.ids["mw"],grant=True)
     reopened=post(team.lead,path+"/recall",rev=frozen["rev"],note="依新数据更正，撤回副本 REC-01")
+    for viewer in (team.mw,team.pm,team.lead):
+        visible=get(viewer,p+"/activity")["items"]
+        assert any(e["entity"]=="handoff" and e["target"]==parcel["id"] and "召回" in e["label"] for e in visible)
+        assert "REC-01" not in str(visible)
+    assert not any(e["entity"]=="handoff" for e in get(team.other,p+"/activity")["items"])
     assert reopened["status"]=="open" and team.mw.get(route+"/download").status_code==409
     assert current(team,"tasks",t["id"])["status"]=="invalidated"
     notice=get(team.mw,route)

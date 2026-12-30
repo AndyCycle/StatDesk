@@ -67,6 +67,13 @@ progress::-moz-progress-bar{background:#279f85}
 .boardGrid .register th:last-child,.boardGrid .register td:last-child{padding-left:0}
 .panel .empty,.worklist .empty{min-height:174px;border:0}
 .worklist .empty{min-height:270px}
+.activityItem{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px;border-left:3px solid transparent}
+.activityItem+.activityItem,.older{border-top:1px solid var(--faint)}
+.activityItem.fresh{border-left-color:var(--accent);background:#f7fcfa}
+.activityItem p{font-size:13px;margin:5px 0;color:var(--sub);overflow-wrap:anywhere}
+.activityItem .workTitle{min-width:0}
+.activityItem .btn{flex:none}
+.older{padding:14px;text-align:center}
 .phase,.priority{font-size:12px;line-height:1.55;white-space:nowrap}
 .phase{display:inline-flex;align-items:center;gap:6px;color:#62727c;background:#eff3f5;border-radius:6px;padding:3px 8px}
 .phase.hot{color:#a44131;background:#fff0ea}

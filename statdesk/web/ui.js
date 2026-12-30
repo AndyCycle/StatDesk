@@ -47,7 +47,7 @@ export async function api(url, body, binary=false) {
     failure.status=r.status;
     throw failure;
   }
-  if(type.includes('application/zip')||type.includes('text/csv'))return r.blob();
+  if(type.includes('application/zip')||type.includes('text/csv')||type.includes('spreadsheetml.sheet'))return r.blob();
   return data;
 }
 export function showError(message, container=dialog) {

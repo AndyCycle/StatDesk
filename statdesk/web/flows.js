@@ -44,12 +44,57 @@ function availableMethods(department){
   const only=s.state.request_limits[department];
   return only?{[only]:s.state.tools[only]}:s.state.tools;
 }
-function newRequest(message='',tool=''){
+async function registerFile(kind,example=false){
+  const project=s.project,blob=await api(path('/'+kind+'.xlsx'+(example?'?example=true':'')));
+  if(s.project.id!==project.id)return;
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(blob);
+  link.download=project.code+'_'+s.state.user.role+'_'+kind+(example?'_TRIAL':'')+'.xlsx';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+}
+function register(){
+  const sub=s.project.code+' · '+dept(s.state.user.role),route=path('/register.xlsx');
+  modal('批量登记需求',sub,
+    rowBtns(btn('registerTemplate','下载本部门模板','export'),s.state.training?btn('exampleRegister','下载演练示例表','export'):'')+
+    '<p>每行一项申请，使用部门登记表中的唯一单号，保留前导零并按文本填写。保留表头，期望日期用 YYYY-MM-DD。</p>'+
+    field('选择已填模板',input('file','','','type="file" accept=".xlsx" required'),true,'最多 100 行、256 KB。请使用纯值，取消合并、隐藏与筛选。')+
+    '<div id="registerErrors" role="alert"></div>'+
+    note('请勿录入受试者信息、个例报告或凭据。仅登记需求，不运行 SAS，不向外部系统发送资料。')+
+    '<details class="proof"><summary>填写优先级与流程代号</summary>'+
+    simpleTable(['优先级','含义'],Object.entries(priorities))+
+    simpleTable(['流程代号（可留空）','适用流程'],Object.entries(availableMethods(s.state.user.role)))+'</details>',
+    '逐行预检',async(fd,form)=>{
+      const file=fd.get('file'),errors=$('#registerErrors',form);
+      errors.replaceChildren();
+      if(!file.size||file.size>256*1024)throw new Error('请选择 256 KB 以内的非空 XLSX 文件。');
+      const result=await api(route,file,true);
+      if(result.errors.length){
+        errors.innerHTML=note('整表尚未提交。请在原表修正后重新选取文件。','warn')+
+          simpleTable(['行号','需修正'],result.errors.map(e=>[e.line,e.message]));
+        errors.scrollIntoView({block:'nearest'});
+        return;
+      }
+      const {rows,token}=result,fresh=rows.filter(r=>r.action==='new').length;
+      const preview=simpleTable(['行号','外部单号','处理','标题','期望日期','优先级','建议流程'],
+        rows.map(r=>[r.line,r.external_id,r.iid?'REQ-'+r.iid+' · '+status[r.status]:'新增',r.title,r.due,priorities[r.priority],s.state.tools[r.tool]||'待确认']))+
+        '<details class="proof"><summary>核对工作说明与资料编号</summary>'+
+        rows.map(r=>`<h4>${esc(r.external_id)} · ${esc(r.reference||'未填依据')}</h4><p class="workText">${esc(r.body)}</p>`).join('')+'</details>'+
+        note('同一项目和部门下，单号与内容一致的已有申请沿用原编号和状态，不覆盖原记录。');
+      if(!fresh)return modal('全部已有回执',sub,preview,null,null,'wide');
+      modal('新增 '+fresh+' 项 · 已登记 '+(rows.length-fresh)+' 项',sub,
+        preview+confirm('我已核对所属项目、外部单号、需求内容和日期。'),'确认登记',async()=>{
+          const result=await api(route+'?confirm='+token,file,true);
+          await saved('已新增 '+result.created+' 项，沿用 '+(rows.length-result.created)+' 项。可下载登记回执。','intake');
+        },'wide');
+    });
+}
+function newRequest(message='',tool='',reference=''){
   const key=crypto.randomUUID();
   const body=grid(field('需求标题',input('title','','例如，CSR 第 11 章主要终点汇总','required maxlength="100"'),true),
     field('工作说明',text('body',message,'用途、终点、口径及期望产物，请勿输入受试者明细或凭据。',4,3000),true),
     field('建议流程',select('tool',options(availableMethods(s.state.user.role),'交由统计团队确认'),tool)),
-    field('受控资料编号',input('reference','','例如，SAP v1.1 第 8 节','maxlength="160"')),scheduleFields())+
+    field('受控资料编号',input('reference',reference,'例如，SAP v1.1 第 8 节','maxlength="160"')),scheduleFields())+
     rowBtns(btn('reviewInput','用助手预检','sparkle','outline'))+'<div id="suggestions"></div>';
   const form=modal('发起需求',dept(s.state.user.role)+' · '+s.project.code,body+
     (is('pm')?note('项目管理接收状态回执。需要统计结果的，请由实际使用部门发起。'):
@@ -61,29 +106,56 @@ function newRequest(message='',tool=''){
     const raw=form.elements.body.value.trim();
     if(!raw)throw new Error('请先填写工作说明。');
     const result=await propose(raw);
+    if(!form.isConnected||form.elements.body.value.trim()!==raw)return;
     if(!form.elements.tool.value&&result.tools.length===1)form.elements.tool.value=result.tools[0];
+    if(!form.elements.reference.value&&result.reference)form.elements.reference.value=result.reference;
     $('#suggestions',form).innerHTML=suggestion(result);
   });
 }
 const propose=raw=>api(path('/triage'),{text:raw,engine:s.engine});
 const draftTable=rows=>simpleTable(['建议编号','待确认的统计流程'],
   rows.map(item=>[item.output||'待填写',s.state.tools[item.tool]]));
+export function progressAnswer(r){
+  const full=r.scope!=='own',cross=r.scope==='portfolio',filter=r.filters.join('，')||'当前全部有效任务';
+  const rows=r.tasks.map(t=>[...(cross?[t.project+' · v'+t.revision]:[]),t.batch+' / '+t.output,'REQ-'+t.iid+' · '+t.title,t.due,status[t.status],
+    t.handoff?status[t.handoff]:'未发出',...(full?[t.owner,t.reviewer,t.risks.join('、')||'—']:[])]);
+  return note((cross?'全部已授权项目':full?'当前项目':'当前项目中由我接收的需求')+' · '+filter+' · '+rows.length+' 项。未列入已撤销输出。')+
+    (rows.length?simpleTable([...(cross?['项目']:[]),'批次 / 编号','需求','计划日期','任务','最近交接',...(full?['主程','复核','风险']:[])],rows):
+      empty('未找到匹配项','请核对当前项目、申请编号和已识别的筛选条件。'))+
+    '<p class="workText">仅应用上方列明的条件。任务状态与最近交接分开展示，召回后须停用旧版。项目记录未发送给模型。</p>';
+}
 function suggestion(r){
+  if(r.mode==='progress')return progressAnswer(r.progress);
   if(r.mode==='external')return note(r.next,'warn');
   return `<div class="proposal"><b>${esc(r.model)} · ${esc(r.tools.map(k=>s.state.tools[k]).join('、')||'待人工确认')}</b>
-    <p>${esc(r.next)}</p>${r.outputs.length>1?draftTable(r.outputs):''}${r.hints.map(x=>`<p>${esc(x)}</p>`).join('')}<h4>需确认</h4>
+    <p>${esc(r.next)}</p>${r.outputs.length>1?draftTable(r.outputs):''}${r.hints.map(x=>`<p>${esc(x)}</p>`).join('')}
+    ${r.evidence.length?'<h4>原文提及 · 请核对版本和用途</h4>'+simpleTable(['项目','原文'],r.evidence.map(e=>[e.label,e.text])):''}<h4>需确认</h4>
     <ul>${r.checklist.map(t=>`<li>${esc(t)}</li>`).join('')}</ul>
-    ${r.conflict?note('模型原建议为'+s.state.tools[r.suggestion]+'，与明确要求或授权范围不符，未采纳。请核实方法。','warn'):''}</div>`;
+    ${r.conflict?note('模型原建议为'+s.state.tools[r.suggestion]+'，与明确要求或授权范围不符，未采纳。请核实方法。','warn'):
+      r.suggestion?note('模型单项建议为'+(s.state.tools[r.suggestion]||'待澄清')+'。拆分清单按原文与部门权限生成。'):''}</div>`;
 }
 async function preflight(){
   const box=$('#briefText'),raw=box.value.trim();
   if(!raw){box.focus();throw new Error('请先输入工作需求。');}
   const pid=s.project.id;
   const result=await propose(raw);
-  if(s.project.id!==pid||!box.isConnected)return;
-  if(result.mode==='progress'&&s.brief)return brief();
+  if(s.project.id!==pid||!box.isConnected||box.value.trim()!==raw)return;
+  if(result.mode==='progress'){
+    const summary=result.progress;
+    const sub=summary.scope==='portfolio'?'跨项目 · '+summary.date:s.project.code+' · '+summary.date+' · v'+summary.revision;
+    return modal('进度查询',sub,progressAnswer(summary)+
+      rowBtns(btn('tasks','交付计划','review'),btn('delivery','交付中心','export'),
+        s.brief?btn('brief','项目简报','report'):'',lead()||is('pm')?btn('portfolio','跨项目总览','users'):''),
+      null,null,'wide');
+  }
   if(result.mode==='external')return modal('请使用机构安全性系统','未提交任何申请',suggestion(result));
-  modal('需求预检','仅提供建议，尚未发起需求或运行 SAS。',suggestion(result),'带入需求单',()=>newRequest(raw,result.tools.length===1?result.tools[0]:''));
+  modal('需求预检','仅提供建议，尚未发起需求或运行 SAS。',suggestion(result),'带入需求单',()=>newRequest(raw,result.tools.length===1?result.tools[0]:'',result.reference));
+}
+function scopeSources(r){
+  if(!r.sources?.length)return '';
+  const entries=r.sources.flatMap((x,i)=>x.outputs.map(o=>[i?'补充回复 #'+x.event:'申请原文',o.output||'待填写',s.state.tools[o.tool]]));
+  return (r.draft_warnings.length?note(r.draft_warnings.join('')+' 请逐条核对，确认后手工填写分派模板。','warn'):'')+
+    (entries.length?wrap('待确认的输出来源',simpleTable(['来源','编号','建议流程'],entries)):'');
 }
 async function request(id){
   const r=await api(path('/requests/'+id));
@@ -102,9 +174,9 @@ async function request(id){
     if(r.status==='clarify')cmd('reply','补充资料','primary');
     if(['new','clarify'].includes(r.status))cmd('withdraw','撤销申请');
   }
-  modal(r.title,`REQ-${id} · ${dept(r.department)} · v${r.rev}`,
+  modal(r.title,['REQ-'+id,r.external_id,dept(r.department),'v'+r.rev].filter(Boolean).join(' · '),
     rowBtns(tag(r.status),...decisions)+kv([['期望日期',r.due],['优先级',priorities[r.priority]],['建议流程',s.state.tools[r.tool]],['依据',r.reference]])+
-    `<p class="workText">${esc(r.body)}</p>`+wrap('处理过程',log(r.history)),null,null,'wide');
+    `<p class="workText">${esc(r.body)}</p>`+scopeSources(r)+wrap('处理过程',log(r.history)),null,null,'wide');
 }
 
 function delegate(id){
@@ -130,6 +202,7 @@ function batchRules(b){
 function newBatch(){
   modal('新建批次','在同一项目内区分试跑、中期和最终交付。',
     batchFields()+wrap('附加复核要求 · 建立后固定',
+      `<label class="checkline"><input type="checkbox" name="require_scope" value="true" ${s.state.team?'checked':''}>签发前必须确认交付范围清单</label>`+
       '<label class="checkline"><input type="checkbox" name="require_numeric" value="true">每项输出批准前必须通过 SAS 独立数值核对</label>'+
       '<label class="checkline"><input type="checkbox" name="separate_signer" value="true">签发人还须独立于本批次的所有复核人</label>')+
       note('所有批次都要求主程与复核人分开、同版复算和登记独立质控报告。请按质控计划选择，先确认可用人员。盲态和非盲态须分项目授权。'),'建立批次',
@@ -190,8 +263,7 @@ async function bulkPlan(id){
     '<div class="rowBtns"><a class="btn outline" id="template" download>下载本批次模板</a>'+
     (draft?'<a class="btn outline" id="draft" download>下载拆分草稿</a>':'')+'</div>',
     field('填写后的模板',input('file','','','type="file" accept=".xlsx" required'),true,'不超过 100 项、256 KB，不使用公式，不含试验数据。'))+
-    (draft?wrap('按申请正文拆分 · '+r.outputs.length+' 项待确认',draftTable(r.outputs))+
-      note('草稿仅识别原始说明中的方法和明确编号。请对照原文与补充回复检查遗漏，按表壳填写标题、人群、输入表及责任人。'):'')+
+    scopeSources(r)+(draft?note('按申请原文与补充回复提取 '+r.outputs.length+' 项。请核对遗漏与冲突，按表壳填写标题、人群、输入表及责任人。'):'')+
     note('每行一个输出。保留表头，计划日期用 YYYY-MM-DD。请从表内下拉项选择流程、主程、复核和优先级。')+
     '<details class="proof"><summary>查看流程代号与填表说明</summary>'+
     simpleTable(['流程代号','用途'],Object.entries(availableMethods(r.department)))+
@@ -245,8 +317,8 @@ async function task(id){
     if(mine&&['assigned','working','draft','returned','invalidated'].includes(t.status)&&!missing.length&&!t.pending.length&&!t.unassigned.length){
       ops.push(action('taskPlan',t.status==='draft'?'重新运行':'配置 SAS',id,'primary','play'));
     }
-    if(t.status==='draft'&&mine)ops.push(decide('提交复核',id,'quality','submit',null,'primary'));
-    if(t.status==='review'&&reviewer){
+    if(t.status==='draft'&&mine&&!t.needs_rerun)ops.push(decide('提交复核',id,'quality','submit',null,'primary'));
+    if(t.status==='review'&&reviewer&&!t.needs_rerun){
       if(latest?.status!=='running')ops.push(action('checkNumbers','独立数值核对',id,'outline','checkdata'));
       if(!hold)ops.push(decide('独立复核',id,'quality','approve',null,'primary'));
       ops.push(decide('退回修改',id,'quality','return'));
@@ -270,11 +342,12 @@ async function task(id){
   const holds=s.work.queries.filter(q=>q.tid===t.id&&q.status!=='resolved');
   for(const q of holds)ops.push(action('query','核对单 Q-'+q.id,q.id));
   const warnings=[missing.length?'尚未验收 '+missing.join('、'):'',
+    t.needs_rerun?'历史版本的分析与审批已保留。请负责人重开已送审或已复核的任务，由主程重新运行并再次独立复核':'',
     needsCheck?'本批次须先通过独立数值核对':hold?numericStatus(latest)+'，暂停批准':'',
     t.pending.length?'待处理的传输 '+t.pending.join('、'):'',t.unassigned.length?'相关成员未授权，请先交接':'',
     holds.length?'未关闭核对将阻止复核通过与签发':''].filter(Boolean);
   modal(t.output+' · '+t.title,b.code+' · 需求 #'+t.iid+' · v'+t.rev,
-    rowBtns(tag(t.status),...ops)+(warnings.length?note(warnings.join('。'),'warn'):'')+
+    rowBtns(tag(t.needs_rerun?'invalidated':t.status),...ops)+(warnings.length?note(warnings.join('。'),'warn'):'')+
     kv([['主程 / 复核',person(t.owner)+' / '+person(t.reviewer)],['计划日期',t.due],['依据',b.source+' · '+b.shell],
       ['数据截止',b.cutoff],['分析人群',t.population],['已选快照',inputs.map(k=>k+' '+(t.inputs[k]?'#'+t.inputs[k]:'待交接')).join(' / ')]])+
     data.numeric.map(c=>numericProof(c,c===latest&&hold)).join('')+
@@ -398,13 +471,15 @@ async function portfolio(){
 }
 async function brief(){
   const b=await api(path('/brief'));
-  const rows=b.batches.map(r=>[r.code,r.planned,r.compiled,r.approved,r.issued,r.accepted,r.issues,r.withdrawn]);
+  const rows=b.batches.map(r=>[r.code,r.expected??'未确认',r.planned,r.compiled,r.approved,r.issued,r.accepted,r.issues,r.withdrawn]);
+  const gaps=b.batches.flatMap(r=>(r.scope_issues||[]).map(x=>r.code+' · '+x));
   const attention=b.tasks.filter(t=>b.blocked.includes(t.id)||b.overdue.includes(t.id));
   const summary=b.batches.map(r=>`${r.code}　计划 ${r.planned}，复核通过 ${r.approved}，签收 ${r.accepted}，异议 ${r.issues}。`);
   const risk=t=>[...t.risks,...(b.overdue.includes(t.id)?['超期']:[])].join(' · ');
-  const report=[s.project.code+' · '+b.date+' · v'+b.revision,...summary,...attention.map(t=>t.batch+' / '+t.output+' · '+status[t.status]+' · '+t.owner+' · '+t.due+' · '+risk(t))].join('\n');
+  const report=[s.project.code+' · '+b.date+' · v'+b.revision,...summary,...gaps,...attention.map(t=>t.batch+' / '+t.output+' · '+status[t.status]+' · '+t.owner+' · '+t.due+' · '+risk(t))].join('\n');
   const form=modal('项目进度简报',s.project.code+' · '+b.date+' · v'+b.revision,
-    simpleTable(['批次','计划','已编程','已复核','已发出','已签收','异议','撤销'],rows)+
+    simpleTable(['批次','应交','计划','已编程','已复核','已发出','已签收','异议','撤销'],rows)+
+    (gaps.length?note('交付范围待核对。'+gaps.join('、'),'warn'):'')+
     note('按当前计划输出计数，剔除已撤销项。待提交、待复核和通过计入已编程。计划日期早于今天且未通过复核的输出标为超期。')+
     wrap('需协调事项',attention.length?simpleTable(['批次 / 编号','状态','主程','日期','风险'],attention.map(t=>[t.batch+' / '+t.output,status[t.status],t.owner,t.due,risk(t)])):'<p>暂无超期或受阻输出。</p>')+
     rowBtns(`<a class="btn primary" href="/api${path('/brief.xlsx')}" download>${icon('export',16)}导出进度表</a>`,
@@ -413,34 +488,117 @@ async function brief(){
 }
 function checklist(b,items){
   return simpleTable(['输出','依据','主程','复核','接收人','状态'],items.map(t=>[
-    t.output,t.rid?'记录 #'+t.rid:'—',person(t.owner),person(t.reviewer),person(t.applicant),status[t.status]]));
+    t.output,t.rid?'记录 #'+t.rid:'—',person(t.owner),person(t.reviewer),person(t.applicant),t.needs_rerun?'升级后需重跑':status[t.status]]));
+}
+const scopeIssues={missing:'缺少输出',extra:'清单外输出',mismatch:'需求或方法不符',recipient:'接收人变更'};
+const asRow=x=>['REQ-'+x.iid,x.output,x.tool].join('\t');
+function scopeView(b,tasks){
+  const report=b.scope;
+  if(report?.pending)return note('本批次签发前必须确认交付范围清单，请先核对已批准的表壳。','warn');
+  if(!report)return note('尚未确认独立的范围清单。请逐项对照批准的表壳，系统目前只检查已安排的输出。','warn');
+  const {differences,items,basis_changed}=report;
+  const expected=new Map(items.map(i=>[i.output,i]));
+  const planned=new Map(tasks.filter(t=>t.status!=='withdrawn').map(t=>[t.output,t]));
+  const issue=new Map(differences.map(d=>[d.output,d.issue]));
+  const title=(x,uid)=>x?['REQ-'+x.iid,s.state.tools[x.tool],person(uid)].join(' · '):'—';
+  const rows=[...new Set([...expected.keys(),...planned.keys()])].map(code=>{
+    const e=expected.get(code),t=planned.get(code);
+    return [code,title(e,e?.recipient),title(t,t?.applicant),scopeIssues[issue.get(code)]||'一致'];
+  });
+  return (basis_changed?note('批次依据已修订，请逐项核对并重新确认范围。','warn'):'')+
+    (differences.length?note(differences.map(d=>d.output+' '+scopeIssues[d.issue]).join('、'),'warn'):'')+
+    '<details class="proof"><summary>交付范围 #'+report.event+' · 应交 '+items.length+' 项 · 输出差异 '+differences.length+' 项</summary>'+
+    simpleTable(['编号','确认范围','当前计划','比对'],rows)+'</details>';
+}
+function editScope(id){
+  const b=batch(+id),tasks=s.work.tasks.filter(t=>t.bid===b.id);
+  const eligible=s.work.requests.filter(r=>['accepted','new'].includes(r.status));
+  if(!eligible.length)throw new Error('请先登记有效需求或完成需求澄清。');
+  const prior=b.scope?.items||[],initial=prior.map(asRow).join('\n');
+  const form=modal('确认交付范围',b.code+' · '+b.source+' · '+b.shell+' · '+b.cutoff,
+    note('请从已批准的表壳逐项填写或粘贴三列。首次确认后，这份清单将参与签发检查。修订保留旧版与说明。')+
+    grid(field('添加申请中有明确编号的建议',select('sourceRequest',eligible.map(r=>[r.id,'REQ-'+r.id+' · '+r.title]))),
+         rowBtns(btn('appendScope','从申请提取','plus')))+
+    field('申请编号、输出编号、流程代号',text('entries',initial,'REQ-12   T14.1.1   baseline\nREQ-12   T14.2.1   ancova',7,92000),true,
+      '每行一项，用空格或制表符分隔。省略旧版中的行代表从交付范围移除。')+
+    '<details class="proof"><summary>查看流程代号</summary>'+simpleTable(['代号','名称'],Object.entries(s.state.tools))+'</details>'+
+    reason('注明批准的表壳版本、交付范围和变更依据'),
+    '预览清单',async fd=>{
+      const raw=fd.get('entries'),items=[];
+      const seen=new Set();
+      raw.split(/\r?\n/).forEach((line,i)=>{
+        if(!line.trim())return;
+        const parts=line.trim().split(/\s+/);
+        const [key,code,tool]=parts,r=eligible.find(a=>'REQ-'+a.id===key.toUpperCase());
+        if(parts.length!==3||!r||!Object.hasOwn(availableMethods(r.department),tool))throw new Error('第 '+(i+1)+' 行请核对申请编号、输出编号与流程。');
+        const output=code.toUpperCase();
+        if(seen.has(output))throw new Error('第 '+(i+1)+' 行输出编号重复。');
+        seen.add(output);
+        items.push({iid:r.id,request_rev:r.rev,output,tool});
+      });
+      if(!items.length)throw new Error('至少需要一项应交输出。');
+      const removed=prior.filter(x=>!seen.has(x.output)).map(x=>x.output);
+      const versions=Object.fromEntries(tasks.map(t=>[t.id,t.rev]));
+      const rows=items.map(x=>{
+        const r=keyOf('requests',x.iid),old=prior.find(y=>y.output===x.output);
+        const change=!old?'新增':old.iid!==x.iid||old.tool!==x.tool||old.recipient!==r.uid?'变更':'沿用';
+        return [x.output,'REQ-'+r.id,r.title,s.state.tools[x.tool],r.author,change];
+      });
+      const noteText=fd.get('note');
+      modal('核对 '+items.length+' 项应交输出',b.code+' · '+b.source+' · '+b.shell+' · '+b.cutoff,
+        simpleTable(['编号','申请','标题','方法','接收人','范围变动'],rows)+
+        (removed.length?note('本次从范围移除 '+removed.join('、'),'warn'):'')+note(noteText)+
+        btn('scopeBack','返回编辑','doc')+
+        confirm('已逐项核实批准依据、申请、编号、方法、接收人和本次变更。'),
+        '确认交付范围',()=>update('/batches/'+id+'/scope',{rev:b.rev,versions,items,note:noteText},'已记录交付范围，请核对批次差异。','delivery'),'wide');
+      $('[data-do=scopeBack]',dialog).onclick=()=>{
+        const previous=editScope(id);
+        previous.elements.entries.value=raw;
+        previous.elements.note.value=noteText;
+      };
+    },'wide');
+  $('[data-do=appendScope]',form).onclick=e=>busy(e.currentTarget,async()=>{
+    const r=await api(path('/requests/'+form.elements.sourceRequest.value));
+    if(!form.isConnected)return;
+    const rows=r.outputs.filter(x=>x.output);
+    if(r.draft_warnings.length||!rows.length)throw new Error('本申请无可直接提取的明确清单或含更正。请核对原文并手工填写。');
+    const target=form.elements.entries;
+    target.value=[target.value.trim(),...rows.map(x=>asRow({...x,iid:r.id}))].filter(Boolean).join('\n');
+    toast('已添加 '+rows.length+' 项建议。'+(rows.length<r.outputs.length?'另有未标号建议未添加。':'')+'请逐项核对。');
+  });
+  return form;
 }
 async function batchDetail(id){
-  const b=await api(path('/batches/'+id)),tasks=s.work.tasks.filter(t=>t.bid===b.id);
+  const detail=await api(path('/batches/'+id)),b=batch(+id);
+  if(b.rev!==detail.rev){dialog.close();await hooks.refresh();return batchDetail(id);}
+  const tasks=s.work.tasks.filter(t=>t.bid===b.id);
   const ops=[tag(b.status)];
   if(lead()){
-    if(b.status==='open')ops.push(action('publish','核对并签发',id,'primary','checkdata'),action('amend','修订依据',id,'outline'));
+    if(b.status==='open')ops.push(action('publish','核对并签发',id,'primary','checkdata'),
+      action('editScope',b.scope&&!b.scope.pending?'修订交付范围':'确认交付范围',id,'outline','doc'),action('amend','修订依据',id,'outline'));
     else ops.push(action('recall','召回交付',id,'outline'));
   }
   modal('交付批次 · '+b.code,b.source+' · '+b.shell+' · 截止 '+b.cutoff+' · v'+b.rev,
-    rowBtns(...ops)+batchRules(b)+wrap('计划输出',tasks.length?checklist(b,tasks):empty('待分派任务','从需求受理或交付计划开始。'))+
-    wrap('批次变更记录',log(b.history)),null,null,'wide');
+    rowBtns(...ops)+batchRules(b)+scopeView(b,tasks)+wrap('计划输出',tasks.length?checklist(b,tasks):empty('待分派任务','从需求受理或交付计划开始。'))+
+    wrap('批次变更记录',log(detail.history)),null,null,'wide');
 }
 function publish(id){
   const b=batch(+id),tasks=s.work.tasks.filter(t=>t.bid===b.id);
   const versions=Object.fromEntries(tasks.map(t=>[t.id,t.rev]));
-  const issues=tasks.filter(t=>!['approved','withdrawn'].includes(t.status)||t.unassigned.length&&t.status!=='withdrawn');
+  const issues=tasks.filter(t=>t.needs_rerun||!['approved','withdrawn'].includes(t.status)||t.unassigned.length&&t.status!=='withdrawn');
   const pending=s.work.transfers.filter(t=>t.bid===b.id&&t.status==='pending');
   const active=tasks.filter(t=>t.status!=='withdrawn');
   const queries=s.work.queries.filter(q=>q.bid===b.id&&q.status!=='resolved');
   const recalls=s.work.handoffs.filter(h=>h.bid===b.id&&h.status==='recalled');
   const reviewerConflict=b.separate_signer&&active.some(t=>own(t.reviewer));
-  const blocked=recalls.length||queries.length||issues.length||pending.length||!active.length||reviewerConflict||active.some(t=>own(t.owner));
-  const problem=recalls.length?'请先核实旧版文件已停用，待处理交接单 '+recalls.map(h=>'#'+h.id).join('、'):
+  const mismatch=b.scope&&(b.scope.pending||b.scope.basis_changed||b.scope.differences.length);
+  const blocked=mismatch||recalls.length||queries.length||issues.length||pending.length||!active.length||reviewerConflict||active.some(t=>own(t.owner));
+  const problem=mismatch?'请核实范围，补齐计划或按批准依据修订清单。':
+    recalls.length?'请先核实旧版文件已停用，待处理交接单 '+recalls.map(h=>'#'+h.id).join('、'):
     issues.length?'请先完成复核或成员交接 '+issues.map(t=>t.output).join('、'):
     queries.length?'待关闭核对单 '+queries.map(q=>'Q-'+q.id).join('、'):pending.length?'尚有待验收数据':!active.length?'尚无计划输出':
     reviewerConflict?'请由未担任本批次主程或复核人的负责人签发':'请由未担任本批次主程的负责人签发';
-  modal('核对并签发',b.code+' · '+b.source+' · '+b.shell+' · '+b.cutoff,batchRules(b)+checklist(b,tasks)+
+  modal('核对并签发',b.code+' · '+b.source+' · '+b.shell+' · '+b.cutoff,batchRules(b)+scopeView(b,tasks)+checklist(b,tasks)+
     (blocked?note(problem,'warn'):note('签发后冻结批次，按接收人单独提供交付包。项目经理只收进度回执。后续更正需召回并重跑。')+
       reason('说明放行依据、交付目的和范围')+confirm('已核对所有版本、接收范围、盲态、质控依据和数据授权。')),
     blocked?null:'冻结并签发',fd=>update('/batches/'+id+'/publish',{versions,rev:b.rev,note:fd.get('note')},'批次已冻结并送达指定收件箱','delivery'),'wide');
@@ -586,12 +744,14 @@ export function workActions(callbacks){
   hooks=callbacks;
   return {
     portfolio,openStudy:({id})=>{dialog.close();return hooks.switchProject(+id);},
-    preflight,guide,brief,newRequest:()=>newRequest(),request:({id})=>request(+id),requestChange,delegate:({id})=>delegate(id),
+    preflight,guide,brief,register,receipts:()=>registerFile('receipts'),registerTemplate:()=>registerFile('register'),
+    exampleRegister:()=>registerFile('register',true),
+    newRequest:()=>newRequest(),request:({id})=>request(+id),requestChange,delegate:({id})=>delegate(id),
     newTask:({id})=>newTask(id),bulkPlan:({id})=>bulkPlan(id),task:({id})=>task(+id),schedule:({id})=>schedule(id),taskChange,quality,taskPlan:({id})=>taskPlan(id),
     transferForm,transfer:({id})=>transfer(id),transferDecision,
     query:({id})=>query(id),newQuery:({id})=>newQuery(id),answerQuery,
     jobCancel:({id})=>change('取消作业','作业 #'+id,'/jobs/'+id+'/cancel',{},note('已启动的 SAS 批处理会在后台收尾，结果不再入库。')),
-    newBatch,batch:({id})=>batchDetail(id),publish:({id})=>publish(id),
+    newBatch,batch:({id})=>batchDetail(id),editScope:({id})=>editScope(id),publish:({id})=>publish(id),
     amend:({id})=>change('修订批次依据',batch(+id).code,'/batches/'+id,{rev:batch(+id).rev},
         batchFields(batch(+id))+note('本批次已生成的输出退出交付，需重新运行和复核。更改截止日还须重新交接并验收数据。','warn')),
     recall:({id})=>change('召回交付',batch(+id).code,'/batches/'+id+'/recall',{rev:batch(+id).rev},

@@ -1,0 +1,68 @@
+"""Progress questions use project records, scoped to the same grants as the work board."""
+from datetime import date, timedelta
+
+from test_team import build_team as build_team, assignment, current, get, plan_team, post, request
+
+
+def test_progress_question_returns_current_permitted_work_and_never_calls_model(team,monkeypatch):
+    import pytest
+    from statdesk import triage
+    monkeypatch.setattr(triage,"classify",lambda *a:pytest.fail("progress was sent to a model"))
+    b,r=plan_team(team)
+    p=team.p
+    yesterday=(date.today()-timedelta(days=1)).isoformat()
+    tomorrow=(date.today()+timedelta(days=1)).isoformat()
+    one=post(team.lead,p+"/tasks",**assignment(team,b,r,due=yesterday))
+    other=team.add("writer","mw")
+    alt=request(other,p,title="另一位同事的需求",body="内部申请明确保密",tool="baseline")
+    two=post(team.lead,p+"/tasks",**assignment(team,current(team,"batches",b["id"]),alt,
+             output="T14.1.2",tool="baseline",due=tomorrow))
+
+    def ask(c,text):
+        result=post(c,p+"/triage",text=text,engine=dict(provider="bundled",model="example"))
+        assert result["mode"]=="progress" and not result["outputs"] and result["suggestion"] is None
+        return result["progress"]
+
+    first=ask(team.pm,"Which tables are late and who is responsible?")
+    assert first["scope"]=="project" and [t["id"] for t in first["tasks"]]==[one["id"]]
+    row=first["tasks"][0]
+    assert row["owner"]=="analyst" and row["reviewer"]=="reviewer" and row["due"]==yesterday
+    assert row["risks"]==["待交接数据"]
+    assert "ADSL" not in str(first) and "内部申请" not in str(first)
+    assert ask(other,"项目进度")["scope"]=="own"
+    assert ask(other,"T14.2.1 进度如何？")["tasks"]==[]
+    safe=ask(team.mw,"项目进度")
+    assert "owner" not in str(safe) and "另一位" not in str(safe)
+    assert "内部申请" not in str(ask(team.lead,"有哪些阻塞项？"))
+    assert [t["id"] for t in ask(team.pm,"未来七天哪些输出到期？")["tasks"]]==[two["id"]]
+    assert [t["id"] for t in ask(team.pm,"基线表进度如何？")["tasks"]]==[two["id"]]
+    assert [t["id"] for t in ask(team.pm,"REQ-"+str(r["id"])+" 进度如何？")["tasks"]]==[one["id"]]
+    assert ask(team.pm,"哪些表待签收？")["tasks"]==[]
+    assert [t["id"] for t in ask(team.pm,"哪些表到期未交付？")["tasks"]]==[one["id"]]
+    post(team.pm,p+f"/tasks/{one['id']}",rev=one["rev"],action="schedule",note="重新排期",priority="high",due=tomorrow)
+    latest=ask(team.pm,"请查逾期的交付任务")
+    assert latest["revision"]>first["revision"] and not latest["tasks"]
+    work=get(team.lead,p+"/work")
+    old=(date.today()-timedelta(days=15)).isoformat()
+    post(team.pm,p+f"/tasks/{two['id']}",rev=two["rev"],action="schedule",note="历史逾期",priority="normal",due=old)
+    three=post(team.lead,p+"/tasks",**assignment(team,work["batches"][0],current(team,"requests",r["id"]),
+                                                output="T14.2.6",due=date.today().isoformat()))
+    combined=ask(team.pm,"本周到期及延期的任务")
+    assert {two["id"],three["id"]}<={x["id"] for x in combined["tasks"]}
+    other_id=post(team.admin,"/api/projects",code="NEXT",title="第二项目")["id"]
+    q=f"/api/projects/{other_id}"
+    for name in ("analyst","reviewer","mw"):
+        post(team.admin,q+"/members",uid=team.ids[name],grant=True)
+    extra=post(team.admin,q+"/batches",code="FINAL2",source="SAP 2.0",shell="TFL 1",cutoff="2027-01-01")
+    x=post(team.admin,q+"/tasks",**assignment(team,extra,request(team.mw,q),due=old))
+    multi="请核对各项目应交未交的输出"
+    assert "NEXT" not in str(ask(team.pm,multi))
+    post(team.admin,q+"/members",uid=team.ids["pm"],grant=True)
+    cross=ask(team.pm,multi)
+    assert cross["scope"]=="portfolio" and {task["project"] for task in cross["tasks"]}=={"VAL-2","NEXT"}
+    assert x["id"] in {t["id"] for t in cross["tasks"]}
+    assert ask(team.mw,multi)["scope"]=="own" and "NEXT" not in str(ask(team.analyst,multi))
+    post(team.admin,q+"/members",uid=team.ids["pm"],grant=False)
+    assert "NEXT" not in str(ask(team.pm,multi))
+    assert not get(team.lead,p+"/work")["jobs"]
+    assert not get(team.lead,p)["runs"]
