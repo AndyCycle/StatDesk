@@ -4,6 +4,25 @@ from datetime import date, timedelta
 from test_team import build_team as build_team, assignment, current, get, plan_team, post, request
 
 
+def test_explicit_progress_search_treats_a_bare_table_number_as_read_only(team,monkeypatch):
+    import pytest
+    from statdesk import triage
+    monkeypatch.setattr(triage,"classify",lambda *a:pytest.fail("search reached the model"))
+    batch,item=plan_team(team)
+    p=team.p
+    task=post(team.lead,p+"/tasks",**assignment(team,batch,item))
+    before=get(team.pm,p+"/work")
+    for client,text,expected in [(team.pm,"T14.2.1",[task["id"]]),(team.mw,"ANCOVA",[task["id"]]),
+                                 (team.pm,"T14.2.9",[])]:
+        result=post(client,p+"/triage",text=text,progress_only=True,engine=dict(provider="bundled",model="unused"))
+        assert result["mode"]=="progress" and not result["tools"] and not result["suggestion"]
+        assert [r["id"] for r in result["progress"]["tasks"]]==expected
+    assert post(team.pm,p+"/triage",text="请提交 SAE 个例报告",progress_only=True)["mode"]=="external"
+    after=get(team.pm,p+"/work")
+    for k in ("requests","tasks","jobs"):
+        assert before[k]==after[k]
+
+
 def test_progress_question_returns_current_permitted_work_and_never_calls_model(team,monkeypatch):
     import pytest
     from statdesk import triage
@@ -28,6 +47,12 @@ def test_progress_question_returns_current_permitted_work_and_never_calls_model(
     row=first["tasks"][0]
     assert row["owner"]=="analyst" and row["reviewer"]=="reviewer" and row["due"]==yesterday
     assert row["risks"]==["待交接数据"]
+    for text in ("统计周会前请更新延期和受阻的输出清单","各项目受阻或逾期的表"):
+        combined=ask(team.pm,text)
+        assert {t["id"] for t in combined["tasks"]}=={one["id"],two["id"]}
+        assert any("或" in v for v in combined["filters"])
+    assert [t["id"] for t in ask(team.pm,"逾期且受阻的表格")["tasks"]]==[one["id"]]
+    assert [t["id"] for t in ask(team.pm,"基线表的结果什么时候可以收到？")["tasks"]]==[two["id"]]
     assert "ADSL" not in str(first) and "内部申请" not in str(first)
     assert ask(other,"项目进度")["scope"]=="own"
     assert ask(other,"T14.2.1 进度如何？")["tasks"]==[]

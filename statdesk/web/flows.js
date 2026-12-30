@@ -112,7 +112,7 @@ function newRequest(message='',tool='',reference=''){
     $('#suggestions',form).innerHTML=suggestion(result);
   });
 }
-const propose=raw=>api(path('/triage'),{text:raw,engine:s.engine});
+const propose=(raw,progressOnly=false)=>api(path('/triage'),progressOnly?{text:raw,progress_only:true}:{text:raw,engine:s.engine});
 const draftTable=rows=>simpleTable(['建议编号','待确认的统计流程'],
   rows.map(item=>[item.output||'待填写',s.state.tools[item.tool]]));
 export function progressAnswer(r){
@@ -134,11 +134,11 @@ function suggestion(r){
     ${r.conflict?note('模型原建议为'+s.state.tools[r.suggestion]+'，与明确要求或授权范围不符，未采纳。请核实方法。','warn'):
       r.suggestion?note('模型单项建议为'+(s.state.tools[r.suggestion]||'待澄清')+'。拆分清单按原文与部门权限生成。'):''}</div>`;
 }
-async function preflight(){
+async function preflight(progressOnly=false){
   const box=$('#briefText'),raw=box.value.trim();
-  if(!raw){box.focus();throw new Error('请先输入工作需求。');}
+  if(!raw&&!progressOnly){box.focus();throw new Error('请先输入工作需求。');}
   const pid=s.project.id;
-  const result=await propose(raw);
+  const result=await propose(raw||'项目进度',progressOnly);
   if(s.project.id!==pid||!box.isConnected||box.value.trim()!==raw)return;
   if(result.mode==='progress'){
     const summary=result.progress;
@@ -745,7 +745,7 @@ export function workActions(callbacks){
   hooks=callbacks;
   return {
     portfolio,openStudy:({id})=>{dialog.close();return hooks.switchProject(+id);},
-    preflight,guide,brief,register,receipts:()=>registerFile('receipts'),registerTemplate:()=>registerFile('register'),
+    preflight:()=>preflight(),queryProgress:()=>preflight(true),guide,brief,register,receipts:()=>registerFile('receipts'),registerTemplate:()=>registerFile('register'),
     exampleRegister:()=>registerFile('register',true),
     newRequest:()=>newRequest(),request:({id})=>request(+id),requestChange,delegate:({id})=>delegate(id),
     newTask:({id})=>newTask(id),bulkPlan:({id})=>bulkPlan(id),task:({id})=>task(+id),schedule:({id})=>schedule(id),taskChange,quality,taskPlan:({id})=>taskPlan(id),

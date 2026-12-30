@@ -74,6 +74,15 @@ try{
   assert.ok(modal().textContent.includes('全部已授权项目'));
   click('#modal [data-do="close"]');
   console.log('Packaged DOM: cross-project register queried');
+  $('#briefText').value='T14.2.1';
+  go('queryProgress');await wait(()=>title()==='进度查询','read-only search');
+  assert.ok(modal().textContent.includes('T14.2.1'));
+  assert.ok(!modal().textContent.includes('T14.3.1'));
+  click('#modal [data-do="close"]');
+  $('#briefText').value='';
+  go('queryProgress');await wait(()=>title()==='进度查询','project register');
+  assert.ok(modal().textContent.includes('T14.3.1'));
+  click('#modal [data-do="close"]');
   await enter('intake','main [data-do="register"]');
   go('register');go('exampleRegister');
   await wait(()=>downloads.length===1,'download');

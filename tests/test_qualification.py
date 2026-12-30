@@ -18,11 +18,12 @@ ROOT=Path(__file__).parents[1]
 HEADER="case_id,department,expected,text\n"
 
 
-def test_frozen_four_department_cases_without_model():
+@pytest.mark.parametrize("file,count",[("challenge.csv",40),("evaluation.csv",24)])
+def test_frozen_four_department_cases_without_model(file,count):
     from statdesk.models import Engine
     from statdesk.triage import preflight
-    cases,sample=qualification.read_cases((ROOT/"examples"/"intake"/"challenge.csv").read_bytes())
-    assert sample and len(cases)==40
+    cases,sample=qualification.read_cases((ROOT/"examples"/"intake"/file).read_bytes())
+    assert sample and len(cases)==count
     deviations=[]
     for case in cases.values():
         result=preflight(case.text,case.department.lower(),Engine(provider="offline"),None)

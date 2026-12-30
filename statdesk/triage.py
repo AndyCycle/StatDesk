@@ -54,6 +54,7 @@ def progress_question(text):
     if any(re.search(p,text,re.I) for p in (MISSED,REVIEW,TODAY,UNISSUED,UNSIGNED)):
         return True
     if re.search(r"进度|(?:任务|项目|输出|批次|交付|工作|当前)进展|谁负责|谁在跟进|何时交付|project status|"
+                 r"(?:什么时候|何时|哪天|几号)(?:能|可以|会)?(?:拿到|收到|给到|交付|发出|定稿)|"
                  r"(?:复核|审核|审批)(?:完|通过|结束|完成)了?(?:吗|么|没)|(?:等|由)谁(?:复核|审批|审核)|"
                  r"到(?:哪一?步|哪(?:一)?个环节)了|(?:what|which) (?:stage|step) (?:is|are)|"
                  r"(?:查|看|问|核对).{0,15}排期|排期.{0,6}(?:如何|怎样|什么时候|哪天)|"
@@ -85,6 +86,7 @@ GUIDE={
 class Brief(Form):
     text: str = Field(min_length=1)
     engine: Engine = Field(default_factory=Engine)
+    progress_only: bool = False
 
 
 def classify(target,engine,text):
@@ -156,7 +158,7 @@ def request_draft(item,history):
     return {"sources":sources,"outputs":[] if warnings else rows,"draft_warnings":list(dict.fromkeys(warnings))}
 
 
-def preflight(text,dept,engine,runtime):
+def preflight(text,dept,engine,runtime,*,progress_only=False):
     """Suggest a route without reading project records or creating any work."""
     positive=positive_request(text)
     following,guide=GUIDE[dept]
@@ -165,7 +167,7 @@ def preflight(text,dept,engine,runtime):
             "reference":"","evidence":[]}
     if re.search(SAFETY_CASE,text,re.I):
         result.update(mode="external",next="本平台不受理个例报告。请按机构流程使用专用安全性系统。",checklist=[])
-    elif progress_question(positive):
+    elif progress_only or progress_question(positive):
         result.update(mode="progress",next="按已授权的项目范围查询，未提交需求。",
                       checklist=["核对项目范围与筛选条件","区分计划日期、复核状态、发出与签收"])
     elif unsupported(positive):
@@ -192,14 +194,14 @@ def preflight(text,dept,engine,runtime):
 
 @router.post("/triage")
 def triage(project: ProjectId,body: Brief,user: User,db: DB,request: Request):
-    engine=body.engine
+    engine=Engine() if body.progress_only else body.engine
     if request.app.state.training:
         check(engine.provider in ("offline","bundled"),"演练仅开放内置本机模型和离线规则。",403)
     engine=engine_access(engine,user,request.app.state)
     dept=user["role"] if user["role"] in PARTNERS else "stats"
     if engine.provider!="offline":
         db.commit()
-    result=preflight(body.text,dept,engine,request.app.state.runtime)
+    result=preflight(body.text,dept,engine,request.app.state.runtime,progress_only=body.progress_only)
     if result["mode"]=="progress":
         positive=positive_request(body.text)
         db.commit()

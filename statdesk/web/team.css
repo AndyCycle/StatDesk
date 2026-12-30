@@ -50,8 +50,9 @@
 .teamAssistant h3{color:#095f54;font-size:17px}
 .teamAssistant p{margin:6px 0 14px;color:#486f67;font-size:13px}
 .teamAssistant textarea{width:100%;font-size:13.5px;background:#fffffff2;border-color:#c8e1da;min-height:86px;resize:vertical}
-.teamAssistant>div{margin-top:13px;justify-content:space-between}
-.teamAssistant small{max-width:56%;overflow-wrap:anywhere}
+.teamAssistant>div{margin-top:13px;justify-content:space-between;flex-wrap:wrap}
+.teamAssistant small{overflow-wrap:anywhere;max-width:100%}
+.teamAssistant .rowBtns{margin-left:auto;flex-wrap:wrap}
 .batchRow>div{justify-content:space-between;flex-wrap:wrap}
 .batchRow b{font-size:13.5px;overflow-wrap:anywhere}
 progress{display:block;width:100%;border:0;appearance:none;height:6px;overflow:hidden;border-radius:10px;margin:10px 0;background:#eaf0ef}

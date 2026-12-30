@@ -93,6 +93,7 @@ RULES = [
     ("size", r"样本量|样本数|把握度|sample size|(?<![a-z])power(?![a-z])"),
     ("sap", r"(?:起草|拟定|生成|撰写|编写|编制).{0,24}(?:分析计划|SAP)|SAP\s*(?:草稿|工作表|初稿)|(?:draft|prepare|write) (?:an? |the )?(?:statistical analysis plan|SAP\b)"),
     ("qc", r"质控|核查数据|查重|重复(?!测量|给药|用药|剂量|事件)|缺失率|检查数据|数据质量|质量检查|QC(?![a-z])|duplicate|missing (?:values|data)|data quality|"
+           r"(?:字段|变量|各列|数据).{0,12}(?:完整率|缺失(?:情况|比例|个数|数目))|"
            r"空值(?:率|比例|占比|数量|个数)|(?:主键|复合键|联合键|组合键|键值|USUBJID)\s*(?:是否|的)?唯一|"
            r"同一(?:个|名)?(?:受试者|受试者编号|编号|USUBJID|人).{0,16}(?:两行|多行|多条记录|出现两次|录(?:入)?了?两(?:遍|次))|"
            r"\b(?:null|blank) (?:rates?|counts?|values?|proportions?)\b|\bnon[- ]?unique\b.{0,36}\b(?:keys?|identifiers?|records?)\b|"

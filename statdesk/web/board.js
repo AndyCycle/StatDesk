@@ -82,9 +82,9 @@ function helper(){
   const hint={pm:'整理本周交付进度和阻塞项',mw:'准备 CSR 的第 12 周 ANCOVA 结果',pv:'按 SOC 和 PT 汇总治疗期不良事件',
     dm:'核查 ADSL 的重复键和缺失率'}[s.state.user.role]||'规划基线特征表和第 12 周 ANCOVA 分析';
   return `<section class="card teamAssistant">
-    <h3>${icon('sparkle',19)}研衡助手</h3><p>预检工作需求，或查询“哪些表逾期了”。</p>
-    <textarea id="briefText" aria-label="工作需求" placeholder="${esc(hint)}" maxlength="2000" rows="3"></textarea>
-    <div> <small>${esc(modelLabel())}</small>${btn('preflight','预检需求','arrow','primary')}</div>
+    <h3>${icon('sparkle',19)}研衡助手</h3><p>${is('pv')?'个例报告请直接使用机构安全性系统。':''}查进度可填表号，留空查看本项目，无需调用模型。</p>
+    <textarea id="briefText" aria-label="工作需求" placeholder="${esc(hint)}" maxlength="3000" rows="3"></textarea>
+    <div><small>${esc(modelLabel())}</small><span class="rowBtns">${btn('queryProgress','查进度','search')}${btn('preflight','预检需求','arrow','primary')}</span></div>
   </section>`;
 }
 function batchSummary(){

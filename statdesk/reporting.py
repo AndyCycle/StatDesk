@@ -146,12 +146,26 @@ def status_answer(db,pid,user,text,outputs,methods):
     missed=re.search(MISSED,text,re.I)
     unissued=re.search(UNISSUED,text,re.I)
     late=re.search(LATE+r"|\blate\b",text,re.I)
+    blocked=re.search(BLOCKED,text,re.I)
+    def has_block(row):
+        return bool(row["risks"]) if full else row["status"]=="blocked"
+    block_filter="有阻塞或风险" if full else "状态为受阻"
+    union=False
+    if late and blocked and not (missed or unissued):
+        first,second=sorted([late,blocked],key=lambda m:m.start())
+        union=text[first.end():second.start()].strip().lower() in ("和","或","、","及","与","以及","or")
     def in_window(row):
         return start.isoformat()<=row["due"]<=end.isoformat()
     def overdue(row):
         prior=(monday-timedelta(days=7)).isoformat()<=row["due"]<monday.isoformat()
         return (prior if last_week else row["due"]<today.isoformat()) and row["status"]!="approved"
-    if start and late and not missed and re.search(r"到期.{0,6}(?:及|和|或|与|以及|还有)|(?:及|和|或|与).{0,6}到期|and overdue|overdue (?:and|or)",text,re.I):
+    if union:
+        if start:
+            filters.append(f"计划日期 {start} 至 {end}")
+            conditions.append(in_window)
+        filters.append("逾期未复核通过，或"+block_filter)
+        conditions.append(lambda r:overdue(r) or has_block(r))
+    elif start and late and not missed and re.search(r"到期.{0,6}(?:及|和|或|与|以及|还有)|(?:及|和|或|与).{0,6}到期|and overdue|overdue (?:and|or)",text,re.I):
         filters.append(f"计划日期 {start} 至 {end}，或"+("上周" if last_week else "早于今天")+"且未复核通过")
         conditions.append(lambda r:in_window(r) or overdue(r))
     else:
@@ -174,9 +188,9 @@ def status_answer(db,pid,user,text,outputs,methods):
     if re.search(UNSIGNED,text,re.I):
         filters.append("已发出待签收")
         conditions.append(lambda r:r["handoff"]=="sent")
-    if re.search(BLOCKED,text,re.I):
-        filters.append("有阻塞或风险" if full else "状态为受阻")
-        conditions.append(lambda r:bool(r["risks"]) if full else r["status"]=="blocked")
+    if blocked and not union:
+        filters.append(block_filter)
+        conditions.append(has_block)
     if re.search(REVIEW,text,re.I):
         filters.append("待复核")
         conditions.append(lambda r:r["status"]=="review")
